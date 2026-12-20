@@ -5,7 +5,7 @@ import string
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import cloud, containers, router, state
+from . import cloud, containers, restores, router, state
 from .config import settings
 from .errors import PaasError
 from .operations import recordEvent
@@ -427,6 +427,7 @@ def countForNextRelease(project):
 # ---------------------------------------------------------------- the commands
 def deployApp(session, name, request, log):
     checkProjectName(name)
+    restores.forget(session.tenant, name)
     project = state.loadProject(session, name)
     if project and project.kind != "app":
         raise PaasError(409, f"{name} is a {project.kind}")
@@ -498,6 +499,12 @@ def setAutoscale(session, name, autoscale, log):
 
 
 def deleteApp(session, name, log):
+    if restores.isPending(session.tenant, name):
+        restores.forget(session.tenant, name)
+        if state.loadProject(session, name) is None:
+            recordEvent(session.tenant, name, "deleted (it was waiting to be started again)")
+            return {"changed": True}
+
     project = requireProject(session, name, "app")
     campusPorts = {state.campusPortOf(project)}
     campusPorts.update(port["campus_port"] for port in routerPorts(cloud.listPorts(session.token), project))
@@ -606,7 +613,12 @@ def listProjects(session):
             "url": f"http://{port['connect']}" if port else None,
         })
 
-    return rows
+    for plan in restores.pendingFor(session.tenant):
+        if plan["name"] not in projects:
+            image = plan["releases"][0]["image"] if plan.get("releases") else f"postgres:{plan.get('version')}-alpine"
+            rows.append({"name": plan["name"], "kind": plan["kind"], "status": "waiting to start again", "image": image, "url": None})
+
+    return sorted(rows, key=lambda row: row["name"])
 
 
 def hostsView(session):

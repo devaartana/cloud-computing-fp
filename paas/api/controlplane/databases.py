@@ -3,7 +3,7 @@ tenant. `attach` gives an app its DATABASE_URL; if the database moves, the recon
 import secrets
 import string
 
-from . import backups, state
+from . import backups, restores, state
 from .apps import (checkProjectName, convergeApp, countForNextRelease, createContainer, madeOf,
                    newContainerName, removeContainers, requireProject, requireRelease, withReleaseNumber)
 from .config import settings
@@ -59,6 +59,7 @@ def connectionInfo(container):
 
 def createDatabase(session, name, request, log):
     checkProjectName(name)
+    restores.forget(session.tenant, name)
     project = state.loadProject(session, name)
     if project and project.kind != "database":
         raise PaasError(409, f"{name} is an app")
@@ -96,6 +97,12 @@ def databaseInfo(session, name):
 
 
 def deleteDatabase(session, name, log):
+    if restores.isPending(session.tenant, name):
+        restores.forget(session.tenant, name)
+        if state.loadProject(session, name) is None:
+            recordEvent(session.tenant, name, "database deleted (it was waiting to be started again)")
+            return {"changed": True}
+
     project = requireProject(session, name, "database")
     removeContainers(session, project.databases, log)
     recordEvent(session.tenant, name, "database deleted")
@@ -120,19 +127,28 @@ def attachDatabase(session, appName, databaseName, log):
     return convergeApp(session, appName, release, countForNextRelease(project), log)
 
 
-def recreateDatabase(session, project, log):
+def databasePlanOf(project):
     old = project.databases[-1]
-    env = state.envOf(old)
-    created = createContainer(session, databaseSpec(project.name, versionOf(old), env["POSTGRES_PASSWORD"]), log)
+    return {"kind": "database", "name": project.name, "version": versionOf(old),
+            "password": state.envOf(old)["POSTGRES_PASSWORD"]}
 
-    removeContainers(session, project.databases, log)
-    project.databases = [created]
 
-    restoredFrom = backups.restoreNewest(session.tenant, project.name, connectionInfo(created), log)
+def startDatabaseAgain(session, plan, log):
+    # the same password as before, so the dump and the apps' DATABASE_URL still fit
+    created = createContainer(session, databaseSpec(plan["name"], plan["version"], plan["password"]), log)
+
+    restoredFrom = backups.restoreNewest(session.tenant, plan["name"], connectionInfo(created), log)
     if restoredFrom:
-        recordEvent(session.tenant, project.name, f"database started again on {created['host']} "
+        recordEvent(session.tenant, plan["name"], f"database started again on {created['host']} "
                                                   f"with its newest dump ({restoredFrom})")
     else:
-        recordEvent(session.tenant, project.name, f"database started again on {created['host']}, "
+        recordEvent(session.tenant, plan["name"], f"database started again on {created['host']}, "
                                                   "empty: no dump of it could be restored")
+    return created
+
+
+def recreateDatabase(session, project, log):
+    created = startDatabaseAgain(session, databasePlanOf(project), log)
+    removeContainers(session, project.databases, log)
+    project.databases = [created]
     return created

@@ -142,6 +142,13 @@ in its config, by default the tenant user that ran the IaC):
   too, or the container service keeps placing new containers on it (it is the emptiest);
 - starts a lost database with its newest dump from the backup workers (`backups.py`), before
   the apps get its new `DATABASE_URL`;
+- **tries a failed restore again on every pass** (`restores.py`). An app's settings live only on
+  its containers, so if a lost host took all of them and the first restore failed too (for
+  instance onto a second host of the same laptop, not known to be dead yet), the plan (release,
+  env, campus port, autoscaling; or a database's version and password) is kept in
+  `/var/lib/paas/pending-restores.json` until a later pass succeeds, on the same URL. `paas list`
+  shows such an app as `waiting to start again`; `paas deploy` or `paas delete` of that name
+  (and `paas db create` / `db delete`) cancels the plan;
 - points a campus port at its router again if it drifted;
 - keeps one spare container host and removes idle ones.
 
@@ -269,7 +276,7 @@ three levels add up.
 
 | Path | |
 |---|---|
-| `api/controlplane/` | the control plane: `web.py` (HTTP API), `apps.py` (deploy, scale, env, rollout), `databases.py`, `backups.py` (restore from the workers), `router.py` (nginx config, router container, request counter), `reconciler.py` (failover, drift, hosts), `autoscaler.py`, `state.py` (reads what exists), `containers.py` / `cloud.py` (the two APIs), `sessions.py`, `operations.py` |
+| `api/controlplane/` | the control plane: `web.py` (HTTP API), `apps.py` (deploy, scale, env, rollout), `databases.py`, `backups.py` (restore from the workers), `restores.py` (failed restores, tried again), `router.py` (nginx config, router container, request counter), `reconciler.py` (failover, drift, hosts), `autoscaler.py`, `state.py` (reads what exists), `containers.py` / `cloud.py` (the two APIs), `sessions.py`, `operations.py` |
 | `cli/paas.py` | the CLI (`pip install ./cli`) |
 | `backup/paas_backup.py` | the backup worker: dumps every database each minute; answers the control plane's `newest` and `send` over SSH (its key may run nothing else) |
 | `iac/` | `tenant.yaml`, `site.yml`, `smoke.yml`, `build.sh`, `ci-setup.sh`; `vdc.py`, `vdc_api.py` from iac-lab |

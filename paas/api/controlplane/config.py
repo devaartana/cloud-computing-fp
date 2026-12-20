@@ -27,6 +27,7 @@ defaultSettings = {
     "backupWorkers": [],
     "backupKey": "/var/lib/paas/.ssh/id_backup",
     "backupKnownHosts": "/var/lib/paas/.ssh/known_hosts",
+    "pendingRestoresFile": "/var/lib/paas/pending-restores.json",
 }
 
 

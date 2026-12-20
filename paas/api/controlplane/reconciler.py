@@ -5,12 +5,12 @@ import socket
 import time
 import traceback
 
-from . import cloud, containers, router, state
+from . import cloud, containers, restores, router, state
 from .apps import (applyRouter, convergeApp, countForNextRelease, createManyContainers, createRouter,
                    findCampusPort, pointCampusPort, portPointsAt, removeContainers, replaceRouter, replicaSpec,
                    waitUntilHealthy, withReleaseNumber)
 from .config import settings
-from .databases import connectionInfo, recreateDatabase, workingDatabase
+from .databases import connectionInfo, databasePlanOf, recreateDatabase, startDatabaseAgain, workingDatabase
 from .errors import PaasError
 from .operations import isRunning, projectLock, recordEvent
 from .sessions import agentAccounts
@@ -45,7 +45,8 @@ def reconcileTenant(session):
 
     for host in lostHosts:
         recoverLostHost(session, host, containerList)
-    if lostHosts:
+    retried = retryPendingRestores(session)
+    if lostHosts or retried:
         containerList = containers.listContainers(session.token, withState=True)
         hosts = containers.listHosts(session.token)
 
@@ -114,7 +115,13 @@ def recoverLostHost(session, host, containerList):
         moving = "it was empty, but new containers would keep going there"
     recordEvent(session.tenant, "-", f"host {host['name']} stopped answering; {moving}")
 
+    lostNames = {container["name"] for container in lostContainers}
     projectsBefore = state.loadProjects(session, containerList=containerList)
+    plans = []
+    for name in sorted({state.projectNameOf(container) for container in lostContainers if state.projectNameOf(container)}):
+        before = projectsBefore[name]
+        plans.append(databasePlanOf(before) if before.kind == "database" else appPlanOf(session, before, lostNames))
+
     removeContainers(session, lostContainers, log)
 
     try:
@@ -126,17 +133,9 @@ def recoverLostHost(session, host, containerList):
     except PaasError as error:
         recordEvent(session.tenant, "-", f"host {host['name']} could not be taken out of service: {error.message}")
 
-    lostNames = {container["name"] for container in lostContainers}
-    for name in {state.projectNameOf(container) for container in lostContainers if state.projectNameOf(container)}:
-        before = projectsBefore[name]
-        with projectLock(session.tenant, name):
-            try:
-                if before.kind == "database":
-                    recreateDatabase(session, before, log)
-                else:
-                    restoreApp(session, before, lostNames)
-            except PaasError as error:
-                recordEvent(session.tenant, name, f"could not move off {host['name']}: {error.message}")
+    for plan in plans:
+        with projectLock(session.tenant, plan["name"]):
+            restoreFromPlan(session, plan, f"could not move off {host['name']}")
 
 
 def holdAddressOf(session, host):
@@ -152,29 +151,89 @@ def holdAddressOf(session, host):
         recordEvent(session.tenant, "-", f"could not hold address {host['ip']} of {host['name']}: {error.message}")
 
 
-def restoreApp(session, before, lostNames):
-    name = before.name
-    campusPort = findCampusPort(session, before)
-    autoscale = state.autoscaleOf(before)
+def appPlanOf(session, before, lostNames):
+    # everything needed to start the lost part of an app again, even if none of its containers is left
+    return {
+        "kind": "app",
+        "name": before.name,
+        "campusPort": findCampusPort(session, before),
+        "autoscale": state.autoscaleOf(before),
+        "newestRelease": (state.currentRelease(before) or {}).get("number", 0),
+        "releases": [state.releaseOf(replica) for replica in before.replicas if replica["name"] in lostNames],
+    }
 
+
+def restoreApp(session, plan):
+    name = plan["name"]
     now = state.loadProject(session, name) or state.Project(name)
     survivors = state.runningReplicas(now)
     routerContainer = state.workingRouter(now)
 
     if routerContainer is None:
-        routerContainer = createRouter(session, now, campusPort, autoscale, log)
+        routerContainer = createRouter(session, now, plan["campusPort"], plan["autoscale"], log)
         applyRouter(session, routerContainer, survivors, log)
-        pointCampusPort(session, routerContainer, campusPort, log)
-        recordEvent(session.tenant, name, f"router moved to {routerContainer['host']}, same URL (campus port {campusPort})")
+        pointCampusPort(session, routerContainer, plan["campusPort"], log)
+        recordEvent(session.tenant, name, f"router moved to {routerContainer['host']}, same URL (campus port {plan['campusPort']})")
 
-    lostReplicas = [replica for replica in before.replicas if replica["name"] in lostNames]
-    if lostReplicas:
-        specs = [replicaSpec(name, state.releaseOf(replica), campusPort) for replica in lostReplicas]
+    if plan["releases"]:
+        specs = [replicaSpec(name, release, plan["campusPort"]) for release in plan["releases"]]
         created, errors = createManyContainers(session, specs, log)
-        healthy, unhealthy = waitUntilHealthy(created, state.releaseOf(lostReplicas[0])["healthPath"], log)
+        healthy, unhealthy = waitUntilHealthy(created, plan["releases"][0]["healthPath"], log)
         applyRouter(session, routerContainer, survivors + created, log)
         recordEvent(session.tenant, name, f"replaced {len(created)} replica(s) lost with the host"
                                           + (f"; {len(errors)} could not start" if errors else ""))
+        plan["releases"] = plan["releases"][:len(errors)]
+        if errors:
+            raise PaasError(409, f"{len(errors)} replica(s) could not start")
+
+
+# ---------------------------------------------------------------- restores that failed: tried again every pass
+def restoreFromPlan(session, plan, failure):
+    firstTry = not restores.isPending(session.tenant, plan["name"])
+    try:
+        if plan["kind"] == "database":
+            startDatabaseAgain(session, plan, log)
+        else:
+            restoreApp(session, plan)
+    except PaasError as error:
+        restores.remember(session.tenant, plan)
+        if firstTry:
+            recordEvent(session.tenant, plan["name"], f"{failure}: {error.message}; trying again every pass")
+        else:
+            log(f"{plan['name']}: still not restored: {error.message}")
+        return False
+
+    restores.forget(session.tenant, plan["name"])
+    if not firstTry:
+        recordEvent(session.tenant, plan["name"], "started again on a later try")
+    return True
+
+
+def isSuperseded(session, plan):
+    # someone deployed or created it again since: what runs now wins over the plan
+    now = state.loadProject(session, plan["name"])
+    if now is None:
+        return False
+    if plan["kind"] == "database":
+        return workingDatabase(now) is not None
+    return (state.currentRelease(now) or {}).get("number", 0) > plan["newestRelease"]
+
+
+def retryPendingRestores(session):
+    retried = False
+    for plan in restores.pendingFor(session.tenant):
+        lock = projectLock(session.tenant, plan["name"])
+        if not lock.acquire(blocking=False):
+            continue
+        try:
+            if isSuperseded(session, plan):
+                restores.forget(session.tenant, plan["name"])
+                continue
+            retried = True
+            restoreFromPlan(session, plan, "could not be started again")
+        finally:
+            lock.release()
+    return retried
 
 
 # ---------------------------------------------------------------- everyday repairs
