@@ -1,0 +1,8 @@
+# The PaaS infrastructure in the tenant: the SSH key Ansible logs in with, and the
+# control-plane VM. Container hosts are not here: the container service makes them on demand.
+#   python vdc.py plan  -f tenant.yaml
+#   python vdc.py apply -f tenant.yaml
+keys:
+  - .secrets/id_paas.pub
+vms:
+  - {name: paas-cp, flavor: small, image: alpine}

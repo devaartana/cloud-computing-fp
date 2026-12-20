@@ -1,0 +1,27 @@
+# login.yml - included by the plays that call the cloud API: a token -> vdc_headers
+- name: The environment names the cloud API and a tenant user
+  ansible.builtin.assert:
+    that:
+      - vdc_api | length > 0
+      - lookup('env', 'VDC_USER') | length > 0
+      - lookup('env', 'VDC_PASS') | length > 0
+    fail_msg: "set VDC_API, VDC_USER and VDC_PASS first"
+    quiet: true
+
+- name: Log in to the cloud API
+  ansible.builtin.uri:
+    url: "{{ vdc_api }}/auth/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      username: "{{ lookup('env', 'VDC_USER') }}"
+      password: "{{ lookup('env', 'VDC_PASS') }}"
+  register: vdc_login
+  check_mode: false
+  no_log: true
+
+- name: Remember the token
+  ansible.builtin.set_fact:
+    vdc_headers:
+      Authorization: "Bearer {{ vdc_login.json.access_token }}"
+  no_log: true

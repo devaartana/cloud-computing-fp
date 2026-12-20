@@ -1,0 +1,33 @@
+# The desired state of the PaaS control plane, in one place. Every play reads this file.
+# Settings come from the environment, as for vdc.py: VDC_API, VDC_USER, VDC_PASS.
+
+vdc_api: "{{ lookup('env', 'VDC_API') | regex_replace('/$', '') }}"
+lab_pc: "{{ vdc_api | urlsplit('hostname') }}"
+
+# the container service as the control plane reaches it (the portal passes /addon/containers on)
+container_service: "{{ lookup('env', 'PAAS_CONTAINER_SERVICE') or ('http://' + lab_pc + ':8080/addon/containers') }}"
+
+control_vm: paas-cp                 # the same name as in tenant.yaml
+api_port: 8000
+api_campus_port: "{{ lookup('env', 'PAAS_API_CAMPUS_PORT') }}"   # empty: the next free campus port
+
+# the PaaS's own login for its background loops (autoscaler, failover); by default the account
+# that runs this playbook
+agent_username: "{{ lookup('env', 'PAAS_AGENT_USER') or lookup('env', 'VDC_USER') }}"
+agent_password: "{{ lookup('env', 'PAAS_AGENT_PASS') or lookup('env', 'VDC_PASS') }}"
+
+ssh_private_key: "{{ playbook_dir }}/.secrets/id_paas"
+# one known_hosts file per VM incarnation: a rebuilt VM has a new host key on the same SSH port
+known_hosts_prefix: "{{ playbook_dir }}/.secrets/known_hosts"
+api_source: "{{ playbook_dir }}/../api"
+
+paas_tuning:
+  reconcileSeconds: 20
+  autoscaleSeconds: 10
+  scaleDownDelaySeconds: 60
+  lostHostChecks: 3
+  spareHosts: 1
+  hostIdleSeconds: 120
+  healthTimeoutSeconds: 180
+  replicaMemoryMb: 256
+  replicaCpus: 0.5

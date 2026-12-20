@@ -1,0 +1,32 @@
+# smoke.yml - does the PaaS answer from campus? Changes nothing.
+#   ansible-playbook smoke.yml
+
+- name: Smoke test of the PaaS API
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [vars.yml]
+  tasks:
+    - name: Log in
+      ansible.builtin.include_tasks: login.yml
+
+    - name: Campus ports of the tenant
+      ansible.builtin.uri: {url: "{{ vdc_api }}/tenant/ports", headers: "{{ vdc_headers }}"}
+      check_mode: false
+      register: have_ports
+
+    - name: The API answers on its campus port
+      ansible.builtin.uri:
+        url: "http://{{ api_port_entry.connect }}/api/health"
+        return_content: true
+      vars:
+        api_port_entry: "{{ have_ports.json | selectattr('target', 'equalto', control_vm) | selectattr('port', 'equalto', api_port) | first }}"
+      register: health
+      until: health.status == 200
+      retries: 20
+      delay: 3
+      check_mode: false
+
+    - name: Where the PaaS is
+      ansible.builtin.debug:
+        msg: "PAAS_URL=http://{{ (have_ports.json | selectattr('target', 'equalto', control_vm) | selectattr('port', 'equalto', api_port) | first).connect }}"

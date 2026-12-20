@@ -1,0 +1,167 @@
+# site.yml - the PaaS control plane on the VM that tenant.yaml declares (python vdc.py apply first;
+# build.sh runs both). Declarative: every task reads what exists and changes only what differs,
+# so a second run reports changed=0.
+#   ansible-playbook site.yml
+#   ansible-playbook site.yml --check --diff      what a run would change
+
+- name: The campus port of the API, and the VM in the inventory
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [vars.yml]
+  tasks:
+    - name: Log in
+      ansible.builtin.include_tasks: login.yml
+
+    - name: Access details of the tenant (SSH port per VM)
+      ansible.builtin.uri: {url: "{{ vdc_api }}/tenant/access", headers: "{{ vdc_headers }}"}
+      check_mode: false
+      register: access
+
+    - name: The control-plane VM exists (vdc.py apply -f tenant.yaml makes it)
+      ansible.builtin.assert:
+        that: control_vm in (access.json.guests | map(attribute='name'))
+        fail_msg: "no VM {{ control_vm }}: run python vdc.py apply -f tenant.yaml first"
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: The control-plane VM (its creation time tells a rebuilt VM, with a new SSH host key, apart)
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ control_vm }}"
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 404]
+      check_mode: false
+      register: control_vm_info
+
+    - name: Campus ports of the tenant
+      ansible.builtin.uri: {url: "{{ vdc_api }}/tenant/ports", headers: "{{ vdc_headers }}"}
+      check_mode: false
+      register: have_ports
+
+    - name: The API has a campus port
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/ports"
+        method: POST
+        headers: "{{ vdc_headers }}"
+        body_format: json
+        body: "{{ {'target': control_vm, 'port': api_port} | combine({'campus_port': api_campus_port | int} if api_campus_port else {}) }}"
+        status_code: 201
+      when: have_ports.json | selectattr('target', 'equalto', control_vm) | selectattr('port', 'equalto', api_port) | length == 0
+      changed_when: true
+
+    - name: The control-plane VM joins the inventory
+      ansible.builtin.add_host:
+        name: "{{ control_vm }}"
+        groups: control
+        ansible_host: "{{ lookup('env', 'VDC_SSH_HOST') or access.json.jump_host }}"
+        ansible_port: "{{ guest.ssh_port }}"
+        ansible_user: "{{ guest.user }}"
+        private_ip: "{{ guest.ip }}"
+        ansible_ssh_private_key_file: "{{ ssh_private_key }}"
+        ansible_become_method: community.general.doas
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={{ known_hosts_file }}"
+      vars:
+        guest: "{{ access.json.guests | selectattr('name', 'equalto', control_vm) | first }}"
+        known_hosts_file: "{{ known_hosts_prefix }}-{{ control_vm_info.json.created | regex_replace('[^0-9]', '') }}"
+      when: control_vm in (access.json.guests | map(attribute='name'))
+      changed_when: false
+
+- name: The control plane runs on its VM
+  hosts: control
+  become: true
+  gather_facts: false
+  vars_files: [vars.yml]
+  tasks:
+    - name: The VM answers SSH (a new VM is still booting when vdc.py returns)
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+        sleep: 5
+
+    - name: Python is installed
+      community.general.apk:
+        name: [python3]
+        update_cache: true
+
+    - name: The service group exists
+      ansible.builtin.group:
+        name: paas
+        system: true
+
+    - name: The service user exists
+      ansible.builtin.user:
+        name: paas
+        group: paas
+        system: true
+        shell: /sbin/nologin
+        home: /var/lib/paas
+        create_home: false
+
+    - name: Its folders exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /opt/paas, owner: root, mode: "0755"}
+        - {path: /opt/paas/controlplane, owner: root, mode: "0755"}
+        - {path: /etc/paas, owner: root, mode: "0755"}
+        - {path: /var/lib/paas, owner: paas, mode: "0750"}
+        - {path: /var/lib/paas/metrics, owner: paas, mode: "0750"}
+        - {path: /var/log/paas, owner: paas, mode: "0750"}
+
+    - name: The Python dependencies are listed
+      ansible.builtin.copy:
+        src: "{{ api_source }}/requirements.txt"
+        dest: /opt/paas/requirements.txt
+        mode: "0644"
+      register: requirements_file
+
+    - name: The virtual environment exists
+      ansible.builtin.command: python3 -m venv /opt/paas/venv
+      args:
+        creates: /opt/paas/venv/bin/python
+      register: venv_created
+
+    - name: The dependencies are installed (only when the list or the environment is new)
+      ansible.builtin.command: /opt/paas/venv/bin/pip install --quiet --requirement /opt/paas/requirements.txt
+      when: requirements_file.changed or venv_created.changed
+      notify: Restart the control plane
+
+    - name: The code is in place
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /opt/paas/controlplane/
+        mode: "0644"
+      with_fileglob: "{{ api_source }}/controlplane/*.py"
+      notify: Restart the control plane
+
+    - name: Its settings are in place (the agent password too, so only root and paas read them)
+      ansible.builtin.template:
+        src: templates/config.json.j2
+        dest: /etc/paas/config.json
+        owner: root
+        group: paas
+        mode: "0640"
+      notify: Restart the control plane
+
+    - name: The OpenRC service is defined
+      ansible.builtin.template:
+        src: templates/paas-api.initd.j2
+        dest: /etc/init.d/paas-api
+        mode: "0755"
+      notify: Restart the control plane
+
+    - name: The control plane runs, now and after a reboot
+      ansible.builtin.service:
+        name: paas-api
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Restart the control plane
+      ansible.builtin.service:
+        name: paas-api
+        state: restarted

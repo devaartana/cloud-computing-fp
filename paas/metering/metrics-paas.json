@@ -1,0 +1,25 @@
+{
+  "metrics": [
+    {
+      "name": "paas-app-hours",
+      "label": "PaaS app container-hours",
+      "description": "replicas and router of each PaaS app, the container of each PaaS database",
+      "source": "command",
+      "command": "python3 /path/to/paas/metering/paas_app_hours.py",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "container-hour",
+      "price": 0.004
+    },
+    {
+      "name": "paas-requests",
+      "label": "PaaS app requests",
+      "description": "HTTP requests that reached each PaaS app through its router",
+      "source": "command",
+      "command": "python3 /path/to/paas/metering/paas_requests.py",
+      "kind": "amount",
+      "unit": "request",
+      "price": 0.00001
+    }
+  ]
+}

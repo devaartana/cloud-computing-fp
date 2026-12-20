@@ -1,0 +1,85 @@
+# paas-infra.yml - the infrastructure pipeline of the PaaS (paas/iac), declarative only.
+#
+#   pull request     -> plan: vdc.py plan + ansible-playbook site.yml --check --diff, in the job summary
+#   push to main     -> apply: vdc.py apply, site.yml, then the idempotence check (vdc.py plan shows
+#                       nothing to do, a second site.yml reports changed=0) and the smoke test
+#   by hand          -> Actions > paas-infra > Run workflow (apply)
+#
+# Repository settings > Secrets and variables > Actions:
+#   secrets    VDC_USER, VDC_PASS               the pipeline's own tenant user (not a person's)
+#              PAAS_SSH_KEY                     the private key paas/iac/.secrets/id_paas
+#              PAAS_AGENT_USER, PAAS_AGENT_PASS optional: the PaaS's login for its loops (default VDC_USER)
+#   variables  VDC_API                          http://<lab-pc>:36100
+#              PAAS_API_CAMPUS_PORT             optional: keep the PaaS URL on a fixed campus port
+# Runner: a self-hosted runner with the label vdc on a campus PC outside the cluster, with python3.
+
+name: paas-infra
+
+on:
+  pull_request:
+    paths: ["paas/**", ".github/workflows/paas-infra.yml"]
+  push:
+    branches: [main]
+    paths: ["paas/**", ".github/workflows/paas-infra.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paas-infra
+  cancel-in-progress: false
+
+env:
+  VDC_API: ${{ vars.VDC_API }}
+  VDC_USER: ${{ secrets.VDC_USER }}
+  VDC_PASS: ${{ secrets.VDC_PASS }}
+  PAAS_SSH_KEY: ${{ secrets.PAAS_SSH_KEY }}
+  PAAS_AGENT_USER: ${{ secrets.PAAS_AGENT_USER }}
+  PAAS_AGENT_PASS: ${{ secrets.PAAS_AGENT_PASS }}
+  PAAS_API_CAMPUS_PORT: ${{ vars.PAAS_API_CAMPUS_PORT }}
+  ANSIBLE_FORCE_COLOR: "1"
+
+defaults:
+  run:
+    working-directory: paas/iac
+
+jobs:
+  plan:
+    # only branches of this repository: a pull request from a fork would run its code on the runner
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, vdc]
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./ci-setup.sh
+      - name: What a merge would change (nothing is touched)
+        run: |
+          python3 vdc.py plan -f tenant.yaml | tee "$RUNNER_TEMP/plan.txt"
+          ansible-playbook site.yml --check --diff | tee -a "$RUNNER_TEMP/plan.txt"
+      - name: Plan in the job summary
+        if: always()
+        run: |
+          { echo "### Plan"; echo '```'; sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/plan.txt" | tail -n 150; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+  apply:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, vdc]
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./ci-setup.sh
+      - name: Apply
+        run: |
+          python3 vdc.py apply -y -f tenant.yaml
+          ansible-playbook site.yml
+      - name: Idempotence - nothing left to do, a second run changes nothing
+        run: |
+          python3 vdc.py plan -f tenant.yaml | tee "$RUNNER_TEMP/plan-again.txt"
+          grep -q "no changes" "$RUNNER_TEMP/plan-again.txt" || { echo "::error::vdc.py plan still shows changes"; exit 1; }
+          ansible-playbook site.yml | tee "$RUNNER_TEMP/second-run.txt"
+          if grep -Eq "changed=[1-9]" "$RUNNER_TEMP/second-run.txt"; then echo "::error::the second run changed something"; exit 1; fi
+      - name: Smoke test
+        run: ansible-playbook smoke.yml
+      - name: Result in the job summary
+        if: always()
+        run: |
+          { echo "### Apply of ${{ github.sha }}"; echo '```'; sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/second-run.txt" 2>/dev/null | grep -A5 "PLAY RECAP"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"

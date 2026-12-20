@@ -1,0 +1,13 @@
+{
+  "cloudApi": {{ vdc_api | to_json }},
+  "containerService": {{ container_service | to_json }},
+  "routerControlUrl": {{ ('http://' ~ private_ip ~ ':' ~ api_port) | to_json }},
+  "bindHost": "0.0.0.0",
+  "bindPort": {{ api_port | int }},
+  "agentAccounts": [{"username": {{ agent_username | to_json }}, "password": {{ agent_password | to_json }}}],
+  "backgroundLoops": true,
+  "metricsDirectory": "/var/lib/paas/metrics",
+{% for key, value in paas_tuning.items() %}
+  {{ key | to_json }}: {{ value | to_json }}{{ "," if not loop.last else "" }}
+{% endfor %}
+}

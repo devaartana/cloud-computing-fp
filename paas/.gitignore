@@ -1,0 +1,10 @@
+# secrets and per-machine state: never commit
+iac/.secrets/
+iac/.vdc-state.json
+iac/.venv/
+metering/paas_requests_state.json
+
+# Python leftovers
+__pycache__/
+*.egg-info/
+cli/build/

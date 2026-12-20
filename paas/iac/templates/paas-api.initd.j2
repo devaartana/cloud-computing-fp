@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# The PaaS control plane (API and background loops). Installed by site.yml.
+
+name="paas-api"
+description="PaaS control plane"
+supervisor="supervise-daemon"
+command="/opt/paas/venv/bin/python"
+command_args="-m controlplane"
+command_user="paas:paas"
+directory="/opt/paas"
+output_log="/var/log/paas/api.log"
+error_log="/var/log/paas/api.log"
+respawn_delay=3
+respawn_max=0
+
+depend()
+{
+    need net
+}
