@@ -6,8 +6,8 @@ import traceback
 
 from . import cloud, containers, router, state
 from .apps import (applyRouter, convergeApp, countForNextRelease, createManyContainers, createRouter,
-                   pointCampusPort, portPointsAt, removeContainers, replaceRouter, replicaSpec, waitUntilHealthy,
-                   withReleaseNumber)
+                   findCampusPort, pointCampusPort, portPointsAt, removeContainers, replaceRouter, replicaSpec,
+                   waitUntilHealthy, withReleaseNumber)
 from .config import settings
 from .databases import connectionInfo, recreateDatabase, workingDatabase
 from .errors import PaasError
@@ -117,7 +117,7 @@ def recoverLostHost(session, host, containerList):
 
 def restoreApp(session, before, lostNames):
     name = before.name
-    campusPort = state.campusPortOf(before)
+    campusPort = findCampusPort(session, before)
     autoscale = state.autoscaleOf(before)
 
     now = state.loadProject(session, name) or state.Project(name)

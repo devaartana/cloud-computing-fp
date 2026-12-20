@@ -4,7 +4,8 @@
 Every app's router writes "PAAS_REQUESTS <total>" to its log every 10 seconds. This script reads
 the newest such line of each router through the container service's logs API, compares it with
 the total it saw in the previous round (kept in a small state file) and prints
-TENANT app:<project> <requests since then>. A router that restarted counts from zero again.
+TENANT app:<project> <requests since then>. A router that restarted counts from zero again; a
+router that could not be read this round keeps its last total, so its requests count next round.
 
     "command": "python3 /path/to/paas/metering/paas_requests.py"
 
@@ -14,6 +15,7 @@ state file (default: paas_requests_state.json next to this script). Standard lib
 import collections
 import json
 import os
+import sys
 import urllib.error
 import urllib.request
 
@@ -59,14 +61,19 @@ def main():
         env = container.get("env") or {}
         if env.get("PAAS_ROLE") != "router" or container.get("status") != "running":
             continue
-        try:
-            total = latestTotal(container["tenant"], container["name"])
-        except (urllib.error.URLError, OSError, ValueError):
-            continue
-        if total is None:
-            continue
 
         key = f"{container['tenant']}/{container['name']}"
+        try:
+            total = latestTotal(container["tenant"], container["name"])
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            print(f"skipped {key} this round: {error}", file=sys.stderr)
+            total = None
+
+        if total is None:
+            if key in previousTotals:
+                currentTotals[key] = previousTotals[key]
+            continue
+
         currentTotals[key] = total
         before = previousTotals.get(key, 0)
         usage[(container["tenant"], env["PAAS_APP"])] += total - before if total >= before else total

@@ -220,11 +220,27 @@ def applyRouter(session, routerContainer, replicas, log):
 
 
 def portPointsAt(port, routerContainer):
+    routerPortList = routerContainer.get("ports") or [{}]
     return (
         port is not None
-        and port["port"] == routerContainer["ports"][0]["host_port"]
-        and routerContainer["address"] in (port.get("address"), port.get("target"))
+        and port["port"] == routerPortList[0].get("host_port")
+        and routerContainer.get("address") in (port.get("address"), port.get("target"))
     )
+
+
+def routerPorts(ports, project):
+    return [port for port in ports if any(portPointsAt(port, routerContainer) for routerContainer in project.routers)]
+
+
+def findCampusPort(session, project):
+    # An app's first router starts before its campus port is opened, so only the replicas carry
+    # the number. An app without replicas (a first deploy that failed) is found by where its port points.
+    campusPort = state.campusPortOf(project)
+    if campusPort or not project.routers:
+        return campusPort
+
+    found = routerPorts(cloud.listPorts(session.token), project)
+    return found[0]["campus_port"] if found else None
 
 
 def pointCampusPort(session, routerContainer, campusPort, log):
@@ -257,7 +273,7 @@ def createRouter(session, project, campusPort, autoscale, log):
 
 
 def replaceRouter(session, project, autoscale, log):
-    campusPort = state.campusPortOf(project)
+    campusPort = findCampusPort(session, project)
     oldRouters = list(project.routers)
     newRouter = createRouter(session, project, campusPort, autoscale, log)
     applyRouter(session, newRouter, state.runningReplicas(project), log)
@@ -276,7 +292,7 @@ def urlFor(session, campusPort):
 def convergeApp(session, name, release, desiredCount, log):
     project = state.loadProject(session, name) or state.Project(name)
     changed = False
-    campusPort = state.campusPortOf(project)
+    campusPort = findCampusPort(session, project)
 
     routerContainer = state.workingRouter(project)
     if routerContainer is None:
@@ -319,7 +335,8 @@ def convergeApp(session, name, release, desiredCount, log):
 
         replicas = replicas + healthy + unhealthyKept
         applyRouter(session, routerContainer, replicas, log)
-        recordEvent(session.tenant, name, f"scaled up to {len(replicas)} replica(s)")
+        if healthy or unhealthyKept:
+            recordEvent(session.tenant, name, f"scaled up to {len(replicas)} replica(s)")
         changed = True
         if errors or unhealthy:
             raise PaasError(409, f"{len(errors) + len(unhealthy)} new replica(s) did not start or did not answer on "
@@ -435,8 +452,10 @@ def setAutoscale(session, name, autoscale, log):
 
 def deleteApp(session, name, log):
     project = requireProject(session, name, "app")
-    campusPort = state.campusPortOf(project)
-    if campusPort:
+    campusPorts = {state.campusPortOf(project)}
+    campusPorts.update(port["campus_port"] for port in routerPorts(cloud.listPorts(session.token), project))
+
+    for campusPort in sorted(port for port in campusPorts if port):
         cloud.closePort(session.token, campusPort)
         log(f"closed campus port {campusPort}")
 
@@ -464,7 +483,7 @@ def containerSummary(container):
 def appInfo(session, name):
     project = requireProject(session, name, "app", withState=True)
     current = state.currentRelease(project) or {}
-    campusPort = state.campusPortOf(project)
+    campusPort = findCampusPort(session, project)
     return {
         "name": name,
         "kind": "app",
@@ -530,7 +549,7 @@ def listProjects(session):
             continue
 
         current = state.currentRelease(project)
-        port = ports.get(state.campusPortOf(project))
+        port = ports.get(state.campusPortOf(project)) or next(iter(routerPorts(ports.values(), project)), None)
         running = len(state.runningReplicas(project))
         rows.append({
             "name": project.name,
