@@ -1,0 +1,23 @@
+# vdc_meter.py --check with provider/metrics.json, 20 Dec 2026 (UTC), meter account.
+# Excerpt: the PaaS (level 3) and SaaS (per customer) lines of one 5-minute round.
+# saas:<id> is a Taskspace customer workspace. Recorded by Nanda (Role 4).
+METRIC              TENANT       VM                 VALUE    QUANTITY    UNIT            COST
+paas-app-hours      tenant-paas  app:hello          2.000    0.166667    container-hour  0.000667
+paas-app-hours      tenant-paas  app:hellodb        1.000    0.083333    container-hour  0.000333
+paas-app-hours      tenant-paas  app:taskspace      1.000    0.083333    container-hour  0.000333
+paas-app-hours      tenant-paas  app:taskspace-db   1.000    0.083333    container-hour  0.000333
+paas-app-hours      tenant-paas  app:taskspace-web  3.000    0.250000    container-hour  0.001000
+paas-app-hours      tenant-paas  app:tes            2.000    0.166667    container-hour  0.000667
+paas-app-hours      tenant-paas  app:teslagi        2.000    0.166667    container-hour  0.000667
+paas-requests       tenant-paas  app:hello          0.000    0.000000    request         0.000000
+paas-requests       tenant-paas  app:taskspace      0.000    0.000000    request         0.000000
+paas-requests       tenant-paas  app:taskspace-web  272.000  272.000000  request         0.002720
+paas-requests       tenant-paas  app:tes            0.000    0.000000    request         0.000000
+paas-requests       tenant-paas  app:teslagi        0.000    0.000000    request         0.000000
+saas-api-requests   tenant-paas  saas:26d67774      0.000    0.000000    api-request     0.000000
+saas-api-requests   tenant-paas  saas:6ff82c1e      15.000   15.000000   api-request     0.001500
+saas-api-requests   tenant-paas  saas:9df72eb9      31.000   31.000000   api-request     0.003100
+saas-tasks-created  tenant-paas  saas:26d67774      0.000    0.000000    task            0.000000
+saas-tasks-created  tenant-paas  saas:6ff82c1e      1.000    1.000000    task            0.001000
+saas-tasks-created  tenant-paas  saas:9df72eb9      3.000    3.000000    task            0.003000
+one round of 5 min: 0.024824
