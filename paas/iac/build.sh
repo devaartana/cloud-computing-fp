@@ -10,6 +10,7 @@ cd "$(dirname "$0")"
 
 [ -f .secrets/id_paas ] || { mkdir -p .secrets && chmod 700 .secrets && ssh-keygen -q -t ed25519 -N "" -C paas-iac -f .secrets/id_paas; }
 
+ansible-playbook lost-vms.yml      # a PaaS VM whose laptop is gone: deleted, so the next two make it again
 python3 vdc.py apply -y -f tenant.yaml
 ansible-playbook site.yml
 ansible-playbook smoke.yml

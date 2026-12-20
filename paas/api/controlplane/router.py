@@ -96,12 +96,16 @@ def bootScript():
     return bootTemplate.replace("DEFAULT_CONFIG_BASE64", defaultConfig)
 
 
+def configUrlOf(routerName):
+    return f"{settings['routerControlUrl']}/internal/routers/{routerName}/config"
+
+
 def routerSpec(appName, routerName, campusPort, autoscale):
     env = {
         "PAAS_APP": appName,
         "PAAS_ROLE": "router",
         "PAAS_BOOT": base64.b64encode(bootScript().encode()).decode(),
-        "PAAS_CONFIG_URL": f"{settings['routerControlUrl']}/internal/routers/{routerName}/config",
+        "PAAS_CONFIG_URL": configUrlOf(routerName),
     }
 
     if campusPort:

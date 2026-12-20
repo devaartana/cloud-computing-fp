@@ -150,6 +150,8 @@ in its config, by default the tenant user that ran the IaC):
   shows such an app as `waiting to start again`; `paas deploy` or `paas delete` of that name
   (and `paas db create` / `db delete`) cancels the plan;
 - points a campus port at its router again if it drifted;
+- replaces a router that still asks an old `paas-cp` address for its replica list (after `paas-cp`
+  was rebuilt on another laptop, its address is new), on the same campus port;
 - keeps one spare container host and removes idle ones.
 
 Measured with a container host stopped (its VM powered off: router + database on it): host
@@ -165,16 +167,17 @@ cd paas/iac
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt && ansible-galaxy collection install -r requirements.yml
 export VDC_API=http://<lab-pc>:36100 VDC_USER=<tenant user> VDC_PASS='...'
-./build.sh            # vdc.py apply -f tenant.yaml, ansible-playbook site.yml, smoke.yml
+./build.sh            # lost-vms.yml, vdc.py apply -f tenant.yaml, ansible-playbook site.yml, smoke.yml
 ```
 
 | File | Says |
 |---|---|
+| `lost-vms.yml` | (Ansible, runs first) a PaaS VM whose laptop is gone (the hub says its state is `unknown` for a minute) is deleted and its address held, so the next two steps make it again; `vdc.py` alone would stop with "hvNNN is unreachable". A VM that is only stopped is left to them |
 | `tenant.yaml` | (vdc.py) the SSH key and the VM `paas-cp` (small, alpine) |
 | `site.yml` | (Ansible) the API's campus port; on `paas-cp`: Python, a venv, the code, `/etc/paas/config.json`, the OpenRC service `paas-api`, `psql` and an SSH key for the workers; the backup workers' VMs (in the placement group `paas-backup`, which `vdc.py` cannot ask for) with `pg_dump`, `/etc/paas-backup/config.json` and the OpenRC service `paas-backup` |
 | `smoke.yml` | the API answers on its campus port; prints `PAAS_URL=...` |
 | `vars.yml` | settings: VM name, API port, tuning of the loops |
-| `build.sh` | the one command: the three above in order |
+| `build.sh` | the one command: the four above in order |
 | `ci-setup.sh` | the first step of every pipeline job |
 | `ansible.cfg`, `inventory.ini` | the starting inventory is `localhost` only; `site.yml` adds the VM itself. Keep `inventory` pointing at a file: pointed at this folder, Ansible would run `build.sh` as an inventory script, which runs Ansible again, without end |
 
@@ -240,7 +243,7 @@ three levels add up.
 |---|---|
 | A laptop with a container host is pulled | Nothing to do. Apps keep answering from replicas on other hosts (nginx skips dead ones). After about a minute the reconciler moves everything off the host (`paas events` shows each step); an app whose router was there is back on the same URL in about 80 s. |
 | The laptop comes back | The PaaS deleted the lost host's VM, but a laptop that only lost its cable still runs that VM, with its old address and old containers (the old database still has its data). The PaaS held that address (an extra address, `paas events` names it) so no new VM gets it and nothing clashes. Before plugging the laptop in, restart its spokes (a restarted spoke only starts the VMs the hub still lists), then release the address: portal → External access → Extra addresses, or `DELETE /tenant/ips/<address>`. If `paas hosts` still lists the host (status `deleting`), delete it again with `DELETE /addon/containers/hosts/<name>`. |
-| The laptop with `paas-cp` is pulled | Apps keep serving; deploys, autoscaling and failover pause. Wait for the laptop, or rebuild: delete the VM `paas-cp` (`DELETE /tenant/vms/paas-cp`, or in the portal), then `./build.sh`. Nothing is lost: the control plane keeps no state, and the API keeps its campus port number if `PAAS_API_CAMPUS_PORT` is set. |
+| The laptop with `paas-cp` is pulled | Apps keep serving; deploys, autoscaling and failover pause. Run the infrastructure pipeline (Actions > paas-infra > Run workflow) or `./build.sh`: `lost-vms.yml` sees that `paas-cp`'s node does not answer, deletes the VM and holds its address, and the rest of the run makes a new `paas-cp` on a laptop that is there (a backup worker on the same laptop too). Nothing is lost: the control plane keeps no state, and the API keeps its campus port number if `PAAS_API_CAMPUS_PORT` is set. **Before that laptop joins again, restart its spokes**: otherwise the old `paas-cp` starts too, and two control planes act on the tenant. Then release the held address (as for a container host). |
 | A backup worker is stopped, gone or in error | Databases and apps keep running; the other worker keeps dumping. Run the IaC again (`./build.sh` or the infra pipeline): it creates a missing worker and starts a stopped one, like `vdc.py` does for `paas-cp`. A worker in error makes the run stop with a message: delete that VM (portal, or `DELETE /tenant/vms/<name>`), then run again. A worker with no database to dump says so once in `/var/log/paas-backup/worker.log`. |
 | A deploy fails | `paas logs APP`, `paas info APP`; the old replicas kept serving. Fix the image or `--port` / `--health-path`, deploy again. |
 | `paas` says the PaaS does not answer | `ansible-playbook iac/smoke.yml`; on the VM: `doas rc-service paas-api status`, `/var/log/paas/api.log`. |

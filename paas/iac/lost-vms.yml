@@ -1,0 +1,117 @@
+# lost-vms.yml - the first step of every build (build.sh, the infrastructure pipeline). A PaaS VM
+# whose laptop is gone cannot be started again: vdc.py apply would stop with "hvNNN is unreachable,
+# or has no guest". Such a VM is deleted and its address held, so that vdc.py apply (paas-cp) and
+# site.yml (the backup workers) make it again on a laptop that is there. A VM that is only stopped
+# is left to them. With nothing lost it changes nothing.
+#   ansible-playbook lost-vms.yml
+#   ansible-playbook lost-vms.yml --check      which VMs a run would replace
+
+- name: PaaS VMs on a laptop that is gone are replaced
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [vars.yml]
+  vars:
+    paas_vms: "{{ [control_vm] + backup_vms }}"
+    # what the hub says when it cannot ask the VM's node: "unknown" (or "unreachable");
+    # a VM that is only stopped says "shut off"
+    lost_states: [unknown, unreachable]
+  tasks:
+    - name: Log in
+      ansible.builtin.include_tasks: login.yml
+
+    - name: The PaaS VMs, with their state as the hub reads it from their nodes
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}?state=true"
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 404]
+      check_mode: false
+      loop: "{{ paas_vms }}"
+      register: first_look
+
+    - name: The VMs that look lost now
+      ansible.builtin.set_fact:
+        maybe_lost: "{{ first_look.results | selectattr('status', 'equalto', 200) | map(attribute='json')
+                        | selectattr('status', 'equalto', 'active') | selectattr('state', 'in', lost_states)
+                        | map(attribute='name') | list }}"
+
+    - name: Wait a little before looking again (a short network blip is no lost laptop)
+      ansible.builtin.pause:
+        seconds: 30
+      when: maybe_lost | length > 0
+
+    - name: Those VMs, asked about again
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}?state=true"
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 404]
+      check_mode: false
+      loop: "{{ maybe_lost }}"
+      register: second_look
+
+    - name: The VMs whose laptop is gone
+      ansible.builtin.set_fact:
+        lost_vms: "{{ lost_vms | default([]) + [{'name': item.item, 'address': item.json.ip | default('')}] }}"
+      loop: "{{ second_look.results | default([]) }}"
+      loop_control: {label: "{{ item.item }}"}
+      when: item.status == 200 and item.json.state | default('') in lost_states
+
+    - name: What a run would replace
+      ansible.builtin.debug:
+        msg: "would replace {{ item.name }}: its node does not answer; delete it, hold {{ item.address }}, make it again"
+      loop: "{{ lost_vms | default([]) }}"
+      loop_control: {label: "{{ item.name }}"}
+      when: ansible_check_mode
+      changed_when: true
+
+    - name: A VM whose laptop is gone is deleted (the hub drops it, with its address and campus ports)
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item.name }}"
+        method: DELETE
+        headers: "{{ vdc_headers }}"
+        status_code: [202, 404, 409]
+      loop: "{{ lost_vms | default([]) }}"
+      loop_control: {label: "{{ item.name }}"}
+      when: not ansible_check_mode
+      changed_when: true
+
+    - name: It is gone
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item.name }}"
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 404]
+      loop: "{{ lost_vms | default([]) }}"
+      loop_control: {label: "{{ item.name }}"}
+      when: not ansible_check_mode
+      register: gone
+      until: gone.status == 404
+      retries: 60
+      delay: 5
+
+    - name: Its address is held, so no new VM gets it while the old VM may still run on that laptop
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/ips"
+        method: POST
+        headers: "{{ vdc_headers }}"
+        body_format: json
+        body: {ip: "{{ item.address }}", note: "lost-{{ item.name }}"}
+        status_code: [201]
+      loop: "{{ lost_vms | default([]) }}"
+      loop_control: {label: "{{ item.name }}"}
+      when: not ansible_check_mode and item.address | length > 0
+      register: held
+      failed_when: false
+      changed_when: held.status | default(0) == 201
+
+    - name: When that laptop is back
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item.name }} was deleted and is made again by this run.
+          {{ ('Its address ' ~ item.item.address ~ ' is held.') if item.status | default(0) == 201
+             else ('Its address ' ~ item.item.address ~ ' could not be held: ' ~ (item.json.detail | default(item.msg | default('')))) }}
+          Before that laptop joins again, restart its spokes (so the old VM does not start: two control
+          planes would act on the tenant), then release the address: portal > External access > Extra
+          addresses, or DELETE /tenant/ips/{{ item.item.address }}.
+      loop: "{{ held.results | default([]) }}"
+      loop_control: {label: "{{ item.item.name }}"}
+      when: item is not skipped

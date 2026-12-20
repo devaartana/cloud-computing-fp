@@ -1,6 +1,6 @@
 """What exists, read back from the container service. Every PaaS container carries
 PAAS_APP (its project) and PAAS_ROLE (replica, router or database) in its env."""
-from . import containers
+from . import containers, router
 
 releaseSettingKeys = ("image", "port", "memoryMb", "cpus", "env", "healthPath", "database")
 
@@ -115,6 +115,13 @@ def autoscaleOf(project):
     return None
 
 
+def asksThisControlPlane(routerContainer):
+    # A router asks the control plane's address for its replica list. One made by an earlier paas-cp
+    # (a rebuilt VM has a new address) can never load a new list, so it counts as not working.
+    return envOf(routerContainer).get("PAAS_CONFIG_URL") == router.configUrlOf(routerContainer["name"])
+
+
 def workingRouter(project):
-    working = [routerContainer for routerContainer in project.routers if routerContainer.get("status") == "running"]
+    working = [routerContainer for routerContainer in project.routers
+               if routerContainer.get("status") == "running" and asksThisControlPlane(routerContainer)]
     return working[-1] if working else None

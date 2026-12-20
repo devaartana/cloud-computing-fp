@@ -1,7 +1,8 @@
 # paas-infra.yml - the infrastructure pipeline of the PaaS (paas/iac), declarative only.
 #
 #   pull request     -> plan: vdc.py plan + ansible-playbook site.yml --check --diff, in the job summary
-#   push to main     -> apply: vdc.py apply, site.yml, then the idempotence check (vdc.py plan shows
+#   push to main     -> apply: lost-vms.yml (a PaaS VM whose laptop is gone is deleted, to be made
+#                       again), vdc.py apply, site.yml, then the idempotence check (vdc.py plan shows
 #                       nothing to do, a second site.yml reports changed=0) and the smoke test
 #   by hand          -> Actions > paas-infra > Run workflow (apply)
 #
@@ -54,7 +55,8 @@ jobs:
       - run: ./ci-setup.sh
       - name: What a merge would change (nothing is touched)
         run: |
-          python3 vdc.py plan -f tenant.yaml | tee "$RUNNER_TEMP/plan.txt"
+          ansible-playbook lost-vms.yml --check | tee "$RUNNER_TEMP/plan.txt"
+          python3 vdc.py plan -f tenant.yaml | tee -a "$RUNNER_TEMP/plan.txt"
           ansible-playbook site.yml --check --diff | tee -a "$RUNNER_TEMP/plan.txt"
       - name: Plan in the job summary
         if: always()
@@ -69,6 +71,7 @@ jobs:
       - run: ./ci-setup.sh
       - name: Apply
         run: |
+          ansible-playbook lost-vms.yml
           python3 vdc.py apply -y -f tenant.yaml
           ansible-playbook site.yml
       - name: Idempotence - nothing left to do, a second run changes nothing
