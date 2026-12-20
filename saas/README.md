@@ -4,7 +4,7 @@ Todo SaaS untuk Part 2 vdc-cluster. Satu proses Next.js App Router melayani UI d
 
 **[Panduan push Docker Hub atau GHCR dan deploy ke PaaS](DEPLOY.md)** mencakup PostgreSQL, migrasi, demo tiga replika dan rollback.
 
-**Pipeline:** setiap push ke `main` yang mengubah `saas/` menjalankan [`saas-app.yml`](../.github/workflows/saas-app.yml): lint dan unit test, build dan push `ghcr.io/<owner>/saas:<sha>`, deploy ke `saas-staging` dan smoke test, lalu deploy ke `saas` (rolling update) dengan rollback otomatis bila smoke test gagal. Langkah deploy-nya adalah [`deploy.sh`](deploy.sh), yang juga bisa dijalankan manual: `saas/deploy.sh APP DATABASE IMAGE MIGRATION_IMAGE`.
+**Pipeline:** setiap push ke `main` yang mengubah `saas/` menjalankan [`saas-app.yml`](../.github/workflows/saas-app.yml): lint dan unit test, build dan push `ghcr.io/<owner>/saas:<sha>`, deploy `saas-staging` yang baru (app dan database) dan smoke test, lalu staging dihapus lagi, lalu deploy ke `saas` (rolling update) dengan rollback otomatis bila smoke test gagal. Langkah deploy-nya adalah [`deploy.sh`](deploy.sh), yang juga bisa dijalankan manual: `saas/deploy.sh APP DATABASE IMAGE MIGRATION_IMAGE`.
 
 ## Menjalankan secara lokal
 

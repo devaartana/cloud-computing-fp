@@ -4,7 +4,8 @@
 #   pull request     -> test only: lint and unit tests
 #   push to main     -> 1. test: lint and unit tests; a failure stops the pipeline
 #                       2. build and push ghcr.io/<owner>/saas:<sha> (and saas:migrate-<sha>)
-#                       3. staging: deploy saas-staging, smoke test (health URL and the login page)
+#                       3. staging: deploy a fresh saas-staging (app and database), smoke test (health
+#                          URL and the login page), then remove it again
 #                       4. production: deploy saas as a rolling update, smoke test
 #                       5. production smoke test failed -> deploy the previous image again (rollback)
 #   by hand          -> Actions > saas-app > Run workflow
@@ -126,6 +127,17 @@ jobs:
       - name: Result in the job summary
         if: always()
         run: echo "staging - ${{ needs.build.outputs.image }} at ${{ steps.deploy.outputs.url }}" >>"$GITHUB_STEP_SUMMARY"
+      - name: Logs of a staging app that failed (before it is removed)
+        if: failure()
+        run: paas logs saas-staging --tail 100 || true
+      - name: Remove staging - every run makes it fresh, and production gets the room
+        if: always()
+        run: |
+          existing=$(paas list)
+          for app in saas-staging saas-staging-migrate; do
+            if grep -q "^$app " <<<"$existing"; then paas delete "$app" --yes; fi
+          done
+          if grep -q "^saas-staging-db " <<<"$existing"; then paas db delete saas-staging-db --yes; fi
 
   production:
     needs: [build, staging]
