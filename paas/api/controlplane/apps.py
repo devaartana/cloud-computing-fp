@@ -76,6 +76,18 @@ def checkReplicaCount(value):
     return count
 
 
+def checkCampusPort(value):
+    if value in (None, ""):
+        return None
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise PaasError(422, "campusPort: a whole number, e.g. 47002")
+    if not 1 <= port <= 65535:
+        raise PaasError(422, "campusPort: a port of the cluster's tenant-port range (47000-47999 by default)")
+    return port
+
+
 def checkEnv(env):
     if not isinstance(env, dict):
         raise PaasError(422, "env: {\"KEY\": \"value\"}")
@@ -338,17 +350,21 @@ def urlFor(session, campusPort):
 
 
 # ---------------------------------------------------------------- converge
-def convergeApp(session, name, release, desiredCount, log):
+def convergeApp(session, name, release, desiredCount, log, requestedCampusPort=None):
     project = state.loadProject(session, name) or state.Project(name)
     changed = False
     campusPort = findCampusPort(session, project)
+    if requestedCampusPort and campusPort and campusPort != requestedCampusPort:
+        raise PaasError(409, f"{name} already has campus port {campusPort}; to move it to {requestedCampusPort}, "
+                             f"delete the app and deploy it again")
+    campusPort = campusPort or requestedCampusPort
 
     routerContainer = state.workingRouter(project)
     if routerContainer is None:
         routerContainer = createRouter(session, project, campusPort, state.autoscaleOf(project), log)
         campusPort = pointCampusPort(session, routerContainer, campusPort, log)["campus_port"]
         changed = True
-    elif campusPort is None:
+    elif campusPort is None or (requestedCampusPort and not portPointsAt(cloud.findPort(session.token, campusPort), routerContainer)):
         campusPort = pointCampusPort(session, routerContainer, campusPort, log)["campus_port"]
 
     leftovers = [replica for replica in project.replicas if replica["status"] in ("error", "stopped")]
@@ -439,8 +455,9 @@ def deployApp(session, name, request, log):
     else:
         desiredCount = countForNextRelease(project)
 
+    requestedCampusPort = checkCampusPort(request.get("campusPort"))
     log(f"deploying {name}: release {release['number']} ({release['image']}), {desiredCount} replica(s)")
-    return convergeApp(session, name, release, desiredCount, log)
+    return convergeApp(session, name, release, desiredCount, log, requestedCampusPort)
 
 
 def scaleApp(session, name, replicaCount, log):

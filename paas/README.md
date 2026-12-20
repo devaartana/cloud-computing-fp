@@ -42,7 +42,7 @@ Ask the team for the PaaS URL (`<lab-pc>:<paas port>`); `ansible-playbook iac/sm
 | Command | What it does |
 |---|---|
 | `paas login [--url URL] [-u USER]` | log in with a tenant user of the cloud (no separate PaaS account) |
-| `paas deploy APP IMAGE [--port 80] [--replicas N] [--env K=V]... [--memory 256] [--cpus 0.5] [--health-path /]` | create the app, or roll out what changed; **does nothing if it already matches** |
+| `paas deploy APP IMAGE [--port 80] [--replicas N] [--env K=V]... [--memory 256] [--cpus 0.5] [--health-path /] [--campus-port 47002]` | create the app, or roll out what changed; **does nothing if it already matches**. `--campus-port` pins the URL's port (the cloud API's tenant-port range); it stays with the app, also through failover, and an app that already has another port is not moved |
 | `paas scale APP N` | N replicas (1-20) |
 | `paas logs APP [--tail 100] [--router]` | output of every replica, merged by time |
 | `paas env APP` / `paas env APP KEY=VALUE... [--unset KEY]` | show / change env vars (a rolling update) |

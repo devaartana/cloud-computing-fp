@@ -191,7 +191,7 @@ def commandList(client, arguments):
 def commandDeploy(client, arguments):
     body = {"image": arguments.image}
     optional = {"port": arguments.port, "replicas": arguments.replicas, "memoryMb": arguments.memory,
-                "cpus": arguments.cpus, "healthPath": arguments.healthPath}
+                "cpus": arguments.cpus, "healthPath": arguments.healthPath, "campusPort": arguments.campusPort}
     body.update({key: value for key, value in optional.items() if value})
     if arguments.env:
         body["env"] = parseAssignments(arguments.env)
@@ -355,6 +355,8 @@ def buildParser():
     deploy.add_argument("--memory", type=int, help="MB per replica (default 256)")
     deploy.add_argument("--cpus", type=float, help="CPUs per replica (default 0.5)")
     deploy.add_argument("--health-path", dest="healthPath", help="path that answers when the app is up (default /)")
+    deploy.add_argument("--campus-port", dest="campusPort", type=int,
+                        help="the port of the app's URL on <lab-pc>, e.g. 47002 (default: the next free one); kept for the app's life")
     deploy.add_argument("--no-wait", dest="noWait", action="store_true", help="start it and return at once")
     deploy.set_defaults(handler=commandDeploy)
 
