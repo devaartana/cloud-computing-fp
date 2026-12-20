@@ -71,6 +71,7 @@ class Account:
         self.password = password
         self.token = None
         self.loggedInAt = 0
+        self.databasesBefore = None
 
     def currentToken(self):
         if self.token is None or time.time() - self.loggedInAt > tokenLifetimeSeconds:
@@ -149,8 +150,13 @@ def pruneOldDumps(folder, keep):
 
 
 def backUpTenant(settings, account):
+    found = list(databaseContainers(settings, account.currentToken()))
+    if not found and account.databasesBefore != 0:
+        log(f"{account.username}: no PaaS databases to dump")
+    account.databasesBefore = len(found)
+
     dumped = []
-    for container in databaseContainers(settings, account.currentToken()):
+    for container in found:
         if ageInSeconds(container) < settings["minimumAgeSeconds"]:
             continue
 

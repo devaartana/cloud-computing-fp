@@ -14,21 +14,38 @@
     - name: Log in
       ansible.builtin.include_tasks: login.yml
 
-    - name: The backup workers' VMs
+    - name: The backup workers' VMs, with their power state (a stopped VM is still "active")
       ansible.builtin.uri:
-        url: "{{ vdc_api }}/tenant/vms/{{ item }}"
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}?state=true"
         headers: "{{ vdc_headers }}"
         status_code: [200, 404]
       check_mode: false
       loop: "{{ backup_vms }}"
       register: backup_vm_lookup
 
-    - name: A missing backup worker would be created
-      ansible.builtin.debug:
-        msg: "would create the VM {{ item.item }} ({{ backup_flavor }}, placement group {{ backup_group }})"
+    - name: What each backup worker needs, as vdc.py decides it - create a missing VM, start a stopped one
+      ansible.builtin.set_fact:
+        backup_actions: "{{ backup_actions | default({}) | combine({item.item: action}) }}"
+      vars:
+        action: "{{ 'create' if item.status == 404
+                    else 'repair' if item.json.status == 'error'
+                    else 'start' if item.json.status == 'active' and item.json.state | default('') != 'running'
+                    else 'none' }}"
       loop: "{{ backup_vm_lookup.results }}"
       loop_control: {label: "{{ item.item }}"}
-      when: ansible_check_mode and item.status == 404
+
+    - name: No backup worker is in error
+      ansible.builtin.assert:
+        that: backup_actions[item] != 'repair'
+        fail_msg: "the VM {{ item }} is in error: delete it (portal, or DELETE /tenant/vms/{{ item }}) and run again"
+        quiet: true
+      loop: "{{ backup_vms }}"
+
+    - name: What a run would do to the backup workers
+      ansible.builtin.debug:
+        msg: "would {{ backup_actions[item] }} the VM {{ item }} ({{ backup_flavor }}, placement group {{ backup_group }})"
+      loop: "{{ backup_vms }}"
+      when: ansible_check_mode and backup_actions[item] != 'none'
       changed_when: true
 
     - name: Each backup worker has a VM; the placement group keeps them on different nodes
@@ -45,18 +62,29 @@
         status_code: [200, 201, 202]
       loop: "{{ backup_vm_lookup.results }}"
       loop_control: {label: "{{ item.item }}"}
-      when: not ansible_check_mode and item.status == 404
+      when: not ansible_check_mode and backup_actions[item.item] == 'create'
       changed_when: true
 
-    - name: The backup workers' VMs are up
+    - name: A stopped backup worker is started
       ansible.builtin.uri:
-        url: "{{ vdc_api }}/tenant/vms/{{ item }}"
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}/start"
+        method: POST
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 202]
+      loop: "{{ backup_vms }}"
+      when: not ansible_check_mode and backup_actions[item] == 'start'
+      changed_when: true
+
+    - name: The backup workers' VMs are up and running
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}?state=true"
         headers: "{{ vdc_headers }}"
         status_code: [200, 404]
       check_mode: false
       loop: "{{ backup_vms }}"
       register: backup_vm_info
-      until: backup_vm_info.json.status | default('') == 'active' or (ansible_check_mode and backup_vm_info.status == 404)
+      until: (backup_vm_info.json.status | default('') == 'active' and backup_vm_info.json.state | default('') == 'running')
+             or (ansible_check_mode and backup_actions[item] != 'none')
       retries: 60
       delay: 5
 
@@ -130,7 +158,7 @@
         incarnation: "{{ item.json.created | regex_replace('[^0-9]', '') }}"
       loop: "{{ backup_vm_info.results }}"
       loop_control: {label: "{{ item.item }}"}
-      when: item.status == 200
+      when: item.status == 200 and item.json.state | default('') == 'running'
       changed_when: false
 
     - name: The backup workers, as the control plane reaches them
