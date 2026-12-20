@@ -1,6 +1,7 @@
 """Keeps every app of the agent tenants running as declared: replaces broken containers, moves
 everything off a container host that stopped answering (keeping the same campus port), points
 apps at their database again when it moves, and keeps one spare host ready."""
+import socket
 import time
 import traceback
 
@@ -69,6 +70,18 @@ def reconcileTenant(session):
 
 
 # ---------------------------------------------------------------- a host that stopped answering
+def answersSsh(host):
+    # An empty host has no container to ask, and the container service keeps placing new ones on it
+    # even when its laptop is gone, so the control plane knocks on its SSH port itself.
+    if not host.get("ip"):
+        return True
+    try:
+        socket.create_connection((host["ip"], 22), timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
 def findLostHosts(hosts, containerList):
     lost = []
     for host in hosts:
@@ -77,7 +90,12 @@ def findLostHosts(hosts, containerList):
         onHost = [container for container in containerList
                   if container.get("host") == host["name"] and container.get("status") in ("running", "stopped", "error")]
 
-        if onHost and all(container.get("state") == "unknown" for container in onHost):
+        if onHost:
+            silent = all(container.get("state") == "unknown" for container in onHost)
+        else:
+            silent = not answersSsh(host)
+
+        if silent:
             unansweredPasses[host["name"]] = unansweredPasses.get(host["name"], 0) + 1
         else:
             unansweredPasses.pop(host["name"], None)
@@ -90,8 +108,11 @@ def findLostHosts(hosts, containerList):
 
 def recoverLostHost(session, host, containerList):
     lostContainers = [container for container in containerList if container.get("host") == host["name"]]
-    recordEvent(session.tenant, "-", f"host {host['name']} stopped answering; moving "
-                                     f"{', '.join(container['name'] for container in lostContainers)} elsewhere")
+    if lostContainers:
+        moving = f"moving {', '.join(container['name'] for container in lostContainers)} elsewhere"
+    else:
+        moving = "it was empty, but new containers would keep going there"
+    recordEvent(session.tenant, "-", f"host {host['name']} stopped answering; {moving}")
 
     projectsBefore = state.loadProjects(session, containerList=containerList)
     removeContainers(session, lostContainers, log)

@@ -137,7 +137,9 @@ in its config, by default the tenant user that ran the IaC):
 - replaces a replica, router or database whose container stopped or failed;
 - when **every container of a host stopped answering for 3 passes** (about a minute), removes
   them, takes the host out of service and starts all of it again on other hosts: router on the
-  same campus port, replicas, database (then the new `DATABASE_URL`);
+  same campus port, replicas, database (then the new `DATABASE_URL`). An **empty** host has no
+  container to ask, so for it the control plane tries its SSH port; a dead empty host must go
+  too, or the container service keeps placing new containers on it (it is the emptiest);
 - starts a lost database with its newest dump from the backup workers (`backups.py`), before
   the apps get its new `DATABASE_URL`;
 - points a campus port at its router again if it drifted;
