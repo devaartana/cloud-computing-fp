@@ -8,7 +8,8 @@
 #   saas/deploy.sh saas-staging saas-staging-db ghcr.io/<owner>/saas:<sha> ghcr.io/<owner>/saas:migrate-<sha>
 #
 # CAMPUS_PORT (optional) pins the app's URL to <lab-pc>:CAMPUS_PORT, also when the app has to be made
-# again from nothing. In GitHub Actions it also writes url=<the app's URL> to $GITHUB_OUTPUT.
+# again from nothing. An app running on another port is removed and started again on CAMPUS_PORT
+# (its database stays). In GitHub Actions it also writes url=<the app's URL> to $GITHUB_OUTPUT.
 set -euo pipefail
 
 [ $# -eq 4 ] || { echo "usage: $0 APP DATABASE IMAGE MIGRATION_IMAGE" >&2; exit 2; }
@@ -36,10 +37,10 @@ appInfo() {   # the app as JSON; nothing when it does not exist
     return 1
 }
 
-fieldOf() {   # FIELD: from the JSON on stdin; url, image or runningReplicas
+fieldOf() {   # FIELD: from the JSON on stdin; url, image, campusPort or runningReplicas
     python3 -c '
 import json, sys
-info = json.loads(sys.stdin.read() or "null") or {}
+info = json.loads(sys.stdin.read().strip() or "null") or {}
 if sys.argv[1] == "runningReplicas":
     print(sum(replica["status"] == "running" for replica in info.get("replicas", [])))
 else:
@@ -76,7 +77,16 @@ paas delete "$migrationApp" --yes
 
 
 echo "== web app $appName"
-running=$(appInfo "$appName" | fieldOf runningReplicas)
+current=$(appInfo "$appName")
+currentPort=$(fieldOf campusPort <<<"$current")
+if [ -n "${CAMPUS_PORT:-}" ] && [ -n "$currentPort" ] && [ "$currentPort" != "$CAMPUS_PORT" ]; then
+    # its URL (APP_ORIGIN) changes with the port, so it starts again from nothing there
+    echo "$appName is on campus port $currentPort, CAMPUS_PORT is $CAMPUS_PORT: starting it again on $CAMPUS_PORT"
+    paas delete "$appName" --yes
+    current=""
+fi
+
+running=$(fieldOf runningReplicas <<<"$current")
 if [ "$running" -eq 0 ]; then
     # first deploy: only the liveness check, so the app gets its campus URL (APP_ORIGIN) first
     paas deploy "$appName" "$image" "${webSettings[@]}" "${urlSettings[@]}" --replicas 1 --health-path /api/health
