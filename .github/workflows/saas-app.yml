@@ -18,6 +18,7 @@
 #              SAAS_JWT_SECRET                   production; never the same values as staging
 #              SAAS_METERING_TOKEN               (vdc_meter's saas_usage.py uses this one)
 #   variables  PAAS_URL                          http://<lab-pc>:<PaaS port>
+#              SAAS_CAMPUS_PORT                  optional: production's URL on a fixed campus port, e.g. 47002
 # After the first push to GHCR: GitHub > Packages > saas > Package settings > Change visibility >
 # Public. Container hosts pull without a login; the build job stops with a hint until then.
 # Runner: the self-hosted runner with the label vdc, with Docker, python3 and curl.
@@ -169,6 +170,7 @@ jobs:
         env:
           JWT_SECRET: ${{ secrets.SAAS_JWT_SECRET }}
           METERING_API_TOKEN: ${{ secrets.SAAS_METERING_TOKEN }}
+          CAMPUS_PORT: ${{ vars.SAAS_CAMPUS_PORT }}
         run: saas/deploy.sh saas saas-db "${{ needs.build.outputs.image }}" "${{ needs.build.outputs.migration }}"
       - name: Smoke test production
         run: node saas/scripts/smoke.mjs "${{ steps.deploy.outputs.url }}"

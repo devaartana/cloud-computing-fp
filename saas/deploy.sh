@@ -7,7 +7,8 @@
 #   saas/deploy.sh APP DATABASE IMAGE MIGRATION_IMAGE
 #   saas/deploy.sh saas-staging saas-staging-db ghcr.io/<owner>/saas:<sha> ghcr.io/<owner>/saas:migrate-<sha>
 #
-# In GitHub Actions it also writes url=<the app's URL> to $GITHUB_OUTPUT.
+# CAMPUS_PORT (optional) pins the app's URL to <lab-pc>:CAMPUS_PORT, also when the app has to be made
+# again from nothing. In GitHub Actions it also writes url=<the app's URL> to $GITHUB_OUTPUT.
 set -euo pipefail
 
 [ $# -eq 4 ] || { echo "usage: $0 APP DATABASE IMAGE MIGRATION_IMAGE" >&2; exit 2; }
@@ -19,6 +20,10 @@ migrationApp="$appName-migrate"
 
 : "${JWT_SECRET:?set JWT_SECRET}" "${METERING_API_TOKEN:?set METERING_API_TOKEN}"
 webSettings=(--port 3000 --memory 512 --cpus 0.5)
+urlSettings=()
+if [ -n "${CAMPUS_PORT:-}" ]; then
+    urlSettings=(--campus-port "$CAMPUS_PORT")
+fi
 
 appInfo() {   # the app as JSON; nothing when it does not exist
     local answer
@@ -74,12 +79,12 @@ echo "== web app $appName"
 running=$(appInfo "$appName" | fieldOf runningReplicas)
 if [ "$running" -eq 0 ]; then
     # first deploy: only the liveness check, so the app gets its campus URL (APP_ORIGIN) first
-    paas deploy "$appName" "$image" "${webSettings[@]}" --replicas 1 --health-path /api/health
+    paas deploy "$appName" "$image" "${webSettings[@]}" "${urlSettings[@]}" --replicas 1 --health-path /api/health
 fi
 
 appUrl=$(appInfo "$appName" | fieldOf url)
 paas db attach "$databaseName" "$appName"
-paas deploy "$appName" "$image" "${webSettings[@]}" --health-path '/api/health?ready=1' \
+paas deploy "$appName" "$image" "${webSettings[@]}" "${urlSettings[@]}" --health-path '/api/health?ready=1' \
     --env "APP_ORIGIN=$appUrl" --env ALLOW_INSECURE_HTTP=true \
     --env "JWT_SECRET=$JWT_SECRET" --env "METERING_API_TOKEN=$METERING_API_TOKEN"
 
