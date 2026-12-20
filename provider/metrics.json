@@ -1,0 +1,114 @@
+{
+  "interval_minutes": 5,
+  "db": "state/meter.db",
+  "metrics": [
+    {
+      "name": "vm-hours",
+      "label": "VM hours (tracked)",
+      "description": "running VM-hours tracked in vdc_meter (compute billed separately by flavor rate)",
+      "source": "vm",
+      "value": "count",
+      "when": "running",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "VM-hour",
+      "price": 0.0
+    },
+    {
+      "name": "disk",
+      "label": "Disk, allocated",
+      "description": "the machine type's disk, also while the VM is stopped",
+      "source": "vm",
+      "value": "disk_gb",
+      "when": "always",
+      "kind": "gauge",
+      "per": "month",
+      "unit": "GB-month",
+      "price": 0.1
+    },
+    {
+      "name": "container-vcpu",
+      "label": "Container vCPU",
+      "description": "vCPUs reserved by each running container (CaaS)",
+      "source": "command",
+      "command": "python3 ../vdc-containers/examples/containers.py cpus",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "vCPU-hour",
+      "price": 0.01
+    },
+    {
+      "name": "container-hours",
+      "label": "Container hours (CaaS tracked)",
+      "description": "running container-hours across CaaS (equals sum of PaaS app container-hours for PaaS tenants)",
+      "source": "command",
+      "command": "python3 ../vdc-containers/examples/containers.py count",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "container-hour",
+      "price": 0.0
+    },
+    {
+      "name": "tunnels",
+      "label": "Public tunnels",
+      "description": "each open Cloudflare tunnel to a VM",
+      "source": "tunnels",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "tunnel-hour",
+      "price": 0.01
+    },
+    {
+      "name": "internet",
+      "label": "Internet access",
+      "description": "a tenant whose guests may reach the internet",
+      "source": "tenant",
+      "value": "internet",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "tenant-hour",
+      "price": 0.002
+    },
+    {
+      "name": "paas-app-hours",
+      "label": "PaaS app container-hours",
+      "description": "replicas and router of each PaaS app, and the container of each PaaS database",
+      "source": "command",
+      "command": "python3 ../../cloud-computing-fp/paas/metering/paas_app_hours.py",
+      "kind": "gauge",
+      "per": "hour",
+      "unit": "container-hour",
+      "price": 0.004
+    },
+    {
+      "name": "paas-requests",
+      "label": "PaaS app requests",
+      "description": "HTTP requests that reached each PaaS app through its nginx router",
+      "source": "command",
+      "command": "python3 ../../cloud-computing-fp/paas/metering/paas_requests.py",
+      "kind": "amount",
+      "unit": "request",
+      "price": 0.00001
+    },
+    {
+      "name": "saas-api-requests",
+      "label": "SaaS customer API requests",
+      "description": "API requests per Taskspace customer workspace since the last round",
+      "source": "command",
+      "command": "python3 ../../cloud-computing-fp/provider/metering/saas_usage.py api_requests",
+      "kind": "amount",
+      "unit": "api-request",
+      "price": 0.0001
+    },
+    {
+      "name": "saas-tasks-created",
+      "label": "SaaS customer tasks created",
+      "description": "Tasks created per Taskspace customer workspace since the last round",
+      "source": "command",
+      "command": "python3 ../../cloud-computing-fp/provider/metering/saas_usage.py tasks_created",
+      "kind": "amount",
+      "unit": "task",
+      "price": 0.001
+    }
+  ]
+}
