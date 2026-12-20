@@ -252,4 +252,4 @@ three levels add up.
 | `loadtest.sh`, `plot_scaling.py` | the D4 load test and its graph (`plot_scaling.py` needs matplotlib) |
 | `../.github/workflows/paas-infra.yml` | the infrastructure pipeline |
 
-## Version 1
+## Version 2
