@@ -304,7 +304,8 @@ def findCampusPort(session, project):
     return found[0]["campus_port"] if found else None
 
 
-def pointCampusPort(session, routerContainer, campusPort, log):
+def pointCampusPort(session, routerContainer, campusPort, log, strict=False):
+    # strict: the port was asked for in this deploy, so it is that port or an error, never another one
     target = routerContainer["host"]
     hostPort = routerContainer["ports"][0]["host_port"]
 
@@ -317,6 +318,8 @@ def pointCampusPort(session, routerContainer, campusPort, log):
         try:
             opened = cloud.openPort(session.token, target, hostPort, campusPort)
         except PaasError as error:
+            if strict:
+                raise PaasError(409, f"campus port {campusPort} cannot be used: {error.message}")
             log(f"campus port {campusPort} is not available ({error.message}); taking a new one")
             opened = cloud.openPort(session.token, target, hostPort)
     else:
@@ -359,13 +362,18 @@ def convergeApp(session, name, release, desiredCount, log, requestedCampusPort=N
                              f"delete the app and deploy it again")
     campusPort = campusPort or requestedCampusPort
 
+    strict = bool(requestedCampusPort)
     routerContainer = state.workingRouter(project)
     if routerContainer is None:
         routerContainer = createRouter(session, project, campusPort, state.autoscaleOf(project), log)
-        campusPort = pointCampusPort(session, routerContainer, campusPort, log)["campus_port"]
+        try:
+            campusPort = pointCampusPort(session, routerContainer, campusPort, log, strict)["campus_port"]
+        except PaasError:
+            removeContainers(session, [routerContainer], log)   # it carries the refused number
+            raise
         changed = True
     elif campusPort is None or (requestedCampusPort and not portPointsAt(cloud.findPort(session.token, campusPort), routerContainer)):
-        campusPort = pointCampusPort(session, routerContainer, campusPort, log)["campus_port"]
+        campusPort = pointCampusPort(session, routerContainer, campusPort, log, strict)["campus_port"]
 
     leftovers = [replica for replica in project.replicas if replica["status"] in ("error", "stopped")]
     leftovers += [other for other in project.routers if other is not routerContainer and other["status"] != "creating"]
