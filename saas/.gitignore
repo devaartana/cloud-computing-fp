@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+coverage/
+.env*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+*.log
+*.pdf
+.secrets/
+*.pem
+*.key
+src/generated/
+test-results/
+docs/

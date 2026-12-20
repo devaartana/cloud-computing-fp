@@ -1,0 +1,80 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Status {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum Metric {
+  api_requests
+  tasks_created
+  tasks_completed
+}
+
+model Tenant {
+  id        String         @id @default(uuid()) @db.Uuid
+  name      String         @db.VarChar(80)
+  createdAt DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @db.Timestamptz(3)
+  users     User[]
+  tasks     Task[]
+  counters  UsageCounter[]
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @unique @db.Uuid
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name         String   @db.VarChar(80)
+  email        String   @unique @db.VarChar(254)
+  passwordHash String
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+  tasks        Task[]
+
+  @@unique([tenantId, id])
+}
+
+model Task {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @db.Uuid
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdById String    @db.Uuid
+  creator     User      @relation(fields: [tenantId, createdById], references: [tenantId, id], onDelete: Cascade)
+  title       String    @db.VarChar(160)
+  description String    @default("") @db.VarChar(4000)
+  status      Status    @default(TODO)
+  priority    Priority  @default(MEDIUM)
+  dueDate     DateTime? @db.Date
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt, id])
+  @@index([tenantId, status, createdAt, id])
+  @@index([tenantId, priority, createdAt, id])
+}
+
+model UsageCounter {
+  id       String @id @default(uuid()) @db.Uuid
+  tenantId String @db.Uuid
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  metric   Metric
+  period   String @db.VarChar(7)
+  counter  BigInt @default(0)
+
+  @@unique([tenantId, period, metric])
+}

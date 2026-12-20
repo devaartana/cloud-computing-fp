@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!prisma.config.ts
+!prisma/
+!prisma/**
+!scripts/paas-migrate.mjs
+!src/
+!src/**
+src/generated/
+!tsconfig.json
+!next.config.ts
+!postcss.config.mjs
