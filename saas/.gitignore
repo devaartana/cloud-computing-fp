@@ -14,3 +14,6 @@ next-env.d.ts
 src/generated/
 test-results/
 docs/
+metering/saas_usage_state.json
+metering/NOTES.local.md
+__pycache__/

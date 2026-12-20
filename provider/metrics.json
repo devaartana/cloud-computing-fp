@@ -1,6 +1,7 @@
 {
+  "api": "http://127.0.0.1:36100",
   "interval_minutes": 5,
-  "db": "state/meter.db",
+  "db": "/home/cckelompok2/Project/cloud2023/vdc-portal/state/meter.db",
   "metrics": [
     {
       "name": "vm-hours",
@@ -31,7 +32,7 @@
       "label": "Container vCPU",
       "description": "vCPUs reserved by each running container (CaaS)",
       "source": "command",
-      "command": "python3 ../vdc-containers/examples/containers.py cpus",
+      "command": "VDC_CONTAINERS=http://127.0.0.1:8091 python3 /home/cckelompok2/Project/cloud2023/vdc-containers/examples/containers.py cpus",
       "kind": "gauge",
       "per": "hour",
       "unit": "vCPU-hour",
@@ -42,7 +43,7 @@
       "label": "Container hours (CaaS tracked)",
       "description": "running container-hours across CaaS (equals sum of PaaS app container-hours for PaaS tenants)",
       "source": "command",
-      "command": "python3 ../vdc-containers/examples/containers.py count",
+      "command": "VDC_CONTAINERS=http://127.0.0.1:8091 python3 /home/cckelompok2/Project/cloud2023/vdc-containers/examples/containers.py count",
       "kind": "gauge",
       "per": "hour",
       "unit": "container-hour",
@@ -74,7 +75,7 @@
       "label": "PaaS app container-hours",
       "description": "replicas and router of each PaaS app, and the container of each PaaS database",
       "source": "command",
-      "command": "python3 ../../cloud-computing-fp/paas/metering/paas_app_hours.py",
+      "command": "python3 /home/cckelompok2/Project/cloud-computing-fp/paas/metering/paas_app_hours.py",
       "kind": "gauge",
       "per": "hour",
       "unit": "container-hour",
@@ -85,7 +86,7 @@
       "label": "PaaS app requests",
       "description": "HTTP requests that reached each PaaS app through its nginx router",
       "source": "command",
-      "command": "python3 ../../cloud-computing-fp/paas/metering/paas_requests.py",
+      "command": "PAAS_METER_STATE=/home/cckelompok2/Project/cloud2023/vdc-portal/state/paas_requests_state.json python3 /home/cckelompok2/Project/cloud-computing-fp/paas/metering/paas_requests.py",
       "kind": "amount",
       "unit": "request",
       "price": 0.00001
@@ -95,7 +96,7 @@
       "label": "SaaS customer API requests",
       "description": "API requests per Taskspace customer workspace since the last round",
       "source": "command",
-      "command": "python3 ../../cloud-computing-fp/provider/metering/saas_usage.py api_requests",
+      "command": "SAAS_METER_STATE=/home/cckelompok2/Project/cloud2023/vdc-portal/state/saas_usage_state.json python3 /home/cckelompok2/Project/cloud-computing-fp/saas/metering/saas_usage.py api_requests",
       "kind": "amount",
       "unit": "api-request",
       "price": 0.0001
@@ -105,7 +106,7 @@
       "label": "SaaS customer tasks created",
       "description": "Tasks created per Taskspace customer workspace since the last round",
       "source": "command",
-      "command": "python3 ../../cloud-computing-fp/provider/metering/saas_usage.py tasks_created",
+      "command": "SAAS_METER_STATE=/home/cckelompok2/Project/cloud2023/vdc-portal/state/saas_usage_state.json python3 /home/cckelompok2/Project/cloud-computing-fp/saas/metering/saas_usage.py tasks_created",
       "kind": "amount",
       "unit": "task",
       "price": 0.001

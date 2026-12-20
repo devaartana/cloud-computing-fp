@@ -1,5 +1,0 @@
-# per-machine metering state and personal reference notes: never commit
-state/
-metering/saas_usage_state.json
-metering/NOTES.local.md
-__pycache__/
