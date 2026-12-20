@@ -9,4 +9,4 @@ done | while read node guest; do
   fi
 done
 
-# sudo ./cluster.sh hubctl exec $node lab-guest del $guest"
+echo 'Run on a leftover: sudo ./cluster.sh hubctl exec $node lab-guest del $guest"'
