@@ -1,6 +1,5 @@
 """Apps: replicas behind one router and one campus port. Every change is a converge: compare what
 should run (a release and a replica count) with what runs, and change only the difference."""
-import re
 import secrets
 import string
 import time
@@ -11,16 +10,59 @@ from .config import settings
 from .errors import PaasError
 from .operations import recordEvent
 
-imagePattern = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,199}$")
-envKeyPattern = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-healthPathPattern = re.compile(r"^/[A-Za-z0-9._~/?=&%-]{0,200}$")
+lettersAndDigits = string.ascii_letters + string.digits
+nameCharacters = string.ascii_lowercase + string.digits + "-"
+imageCharacters = lettersAndDigits + "._/:@-"
+envKeyCharacters = lettersAndDigits + "_"
+healthPathCharacters = lettersAndDigits + "._~/?=&%-"
 nameAlphabet = string.ascii_lowercase + string.digits
 maximumReplicas = 20
 
 
 # ---------------------------------------------------------------- checks
+def madeOf(text, allowedCharacters):
+    return all(character in allowedCharacters for character in text)
+
+
+def isProjectName(name):
+    return (
+        isinstance(name, str)
+        and 1 <= len(name) <= 20
+        and name[0] in string.ascii_lowercase
+        and not name.endswith("-")
+        and madeOf(name, nameCharacters)
+    )
+
+
+def isImageName(image):
+    return (
+        isinstance(image, str)
+        and 1 <= len(image) <= 200
+        and image[0] in lettersAndDigits
+        and madeOf(image, imageCharacters)
+    )
+
+
+def isEnvKey(key):
+    return (
+        isinstance(key, str)
+        and 1 <= len(key) <= 64
+        and (key[0] in string.ascii_letters or key[0] == "_")
+        and madeOf(key, envKeyCharacters)
+    )
+
+
+def isHealthPath(path):
+    return (
+        isinstance(path, str)
+        and path.startswith("/")
+        and len(path) <= 201
+        and madeOf(path, healthPathCharacters)
+    )
+
+
 def checkProjectName(name):
-    if not state.namePattern.match(name) or name.endswith("-"):
+    if not isProjectName(name):
         raise PaasError(422, "name: a-z, 0-9 and -, starting with a letter, at most 20 characters")
 
 
@@ -38,7 +80,7 @@ def checkEnv(env):
     if not isinstance(env, dict):
         raise PaasError(422, "env: {\"KEY\": \"value\"}")
     for key, value in env.items():
-        if not envKeyPattern.match(key) or key.startswith("PAAS_"):
+        if not isEnvKey(key) or key.startswith("PAAS_"):
             raise PaasError(422, f"env: {key} is not a valid name (PAAS_ is reserved)")
         if not isinstance(value, str) or len(value) > 4096:
             raise PaasError(422, f"env: the value of {key} must be text, at most 4096 characters")
@@ -51,6 +93,13 @@ def requireProject(session, name, kind, withState=False):
     if project.kind != kind:
         raise PaasError(409, f"{name} is a {project.kind}, not an {kind}" if kind == "app" else f"{name} is an {project.kind}, not a {kind}")
     return project
+
+
+def requireRelease(project):
+    current = state.currentRelease(project)
+    if current is None:
+        raise PaasError(409, f"{project.name} has no release yet: deploy it first")
+    return current
 
 
 # ---------------------------------------------------------------- releases
@@ -67,13 +116,13 @@ def buildRelease(request, current):
     env = dict(current["env"]) if current else {}
     env.update(request.get("env") or {})
 
-    if not isinstance(image, str) or not imagePattern.match(image):
+    if not isImageName(image):
         raise PaasError(422, "image: a public image such as nginx:alpine or ghcr.io/org/app:1.2")
     if not 1 <= port <= 65535:
         raise PaasError(422, "port: 1-65535, the port the app listens on inside its container")
     if not 32 <= memoryMb <= 4096 or not 0.1 <= cpus <= 4:
         raise PaasError(422, "memoryMb: 32-4096, cpus: 0.1-4")
-    if not healthPathPattern.match(healthPath):
+    if not isHealthPath(healthPath):
         raise PaasError(422, "healthPath: a path such as / or /health")
     checkEnv(env)
 
@@ -395,15 +444,13 @@ def deployApp(session, name, request, log):
 
 def scaleApp(session, name, replicaCount, log):
     project = requireProject(session, name, "app")
-    current = state.currentRelease(project)
-    if current is None:
-        raise PaasError(409, f"{name} has no release yet: deploy it first")
+    current = requireRelease(project)
     return convergeApp(session, name, current, checkReplicaCount(replicaCount), log)
 
 
 def changeEnv(session, name, changes, log):
     project = requireProject(session, name, "app")
-    current = state.currentRelease(project)
+    current = requireRelease(project)
 
     setValues = changes.get("set") or {}
     checkEnv(setValues)
@@ -421,7 +468,7 @@ def changeEnv(session, name, changes, log):
 
 def rollbackApp(session, name, log):
     project = requireProject(session, name, "app")
-    current = state.currentRelease(project)
+    current = requireRelease(project)
     if not current["previousImage"]:
         raise PaasError(409, f"{name} has no previous image to go back to")
 

@@ -7,6 +7,7 @@
   "agentAccounts": [{"username": {{ agent_username | to_json }}, "password": {{ agent_password | to_json }}}],
   "backgroundLoops": true,
   "metricsDirectory": "/var/lib/paas/metrics",
+  "backupWorkers": {{ hostvars['localhost'].backup_workers | default([]) | to_json }},
 {% for key, value in paas_tuning.items() %}
   {{ key | to_json }}: {{ value | to_json }}{{ "," if not loop.last else "" }}
 {% endfor %}

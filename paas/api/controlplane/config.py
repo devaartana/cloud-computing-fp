@@ -24,6 +24,9 @@ defaultSettings = {
     "databaseMemoryMb": 256,
     "databaseCpus": 0.5,
     "metricsDirectory": "/var/lib/paas/metrics",
+    "backupWorkers": [],
+    "backupKey": "/var/lib/paas/.ssh/id_backup",
+    "backupKnownHosts": "/var/lib/paas/.ssh/known_hosts",
 }
 
 

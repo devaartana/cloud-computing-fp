@@ -21,6 +21,7 @@ campus user ──▶ <lab-pc>:<app port> ──▶ <app>-rt… router (nginx) �
 | Router per app (`nginx:alpine`) | a container host | the control plane, via the container service |
 | Replicas, databases | container hosts (`ctr-tenant-p-N`) | the control plane, via the container service |
 | Campus URL per app | a campus port on `<lab-pc>` | the control plane, via the cloud API |
+| Backup workers (`backup/`) | VMs `paas-backup-1`, `paas-backup-2`, on different nodes | Ansible, via the cloud API |
 
 ## Quick start (D3: deploy a sample app from campus)
 
@@ -73,13 +74,18 @@ during two rolling updates: no failed request.
 ```bash
 paas db create shopdb                 # postgres:16-alpine, user app, a generated password
 paas db attach shopdb shop            # sets DATABASE_URL on the app (rolling update)
-paas db info shopdb                   # host, port, user, password, URL
+paas db info shopdb                   # host, port, user, password, URL, newest dump
 ```
 
-The database is reachable from the apps (on the tenant network), not from campus. If its
-container host is lost, the PaaS starts it again elsewhere and gives the attached apps the new
-`DATABASE_URL` by itself, but **the data is lost**: the container service has no volumes. See
-Known limits.
+The database is reachable from the apps (on the tenant network), not from campus.
+
+**Backups.** The container service has no volumes, so a database's data lives only in its
+container. Two backup workers, small VMs of their own (`backup/paas_backup.py`), dump every PaaS
+database with `pg_dump` each minute to their own disk and keep the last 30 dumps of each. If a
+database's container host is lost (or its container fails), the PaaS starts it again elsewhere,
+**loads its newest dump** (from whichever worker has the newest one), and only then gives the
+attached apps the new `DATABASE_URL`. `paas events` says which dump came back. At most about a
+minute of writes is lost: the ones after the last dump.
 
 ## Autoscaling and the load test
 
@@ -132,6 +138,8 @@ in its config, by default the tenant user that ran the IaC):
 - when **every container of a host stopped answering for 3 passes** (about a minute), removes
   them, takes the host out of service and starts all of it again on other hosts: router on the
   same campus port, replicas, database (then the new `DATABASE_URL`);
+- starts a lost database with its newest dump from the backup workers (`backups.py`), before
+  the apps get its new `DATABASE_URL`;
 - points a campus port at its router again if it drifted;
 - keeps one spare container host and removes idle ones.
 
@@ -154,7 +162,7 @@ export VDC_API=http://<lab-pc>:36100 VDC_USER=<tenant user> VDC_PASS='...'
 | File | Says |
 |---|---|
 | `tenant.yaml` | (vdc.py) the SSH key and the VM `paas-cp` (small, alpine) |
-| `site.yml` | (Ansible) the API's campus port; on `paas-cp`: Python, a venv, the code, `/etc/paas/config.json`, the OpenRC service `paas-api` |
+| `site.yml` | (Ansible) the API's campus port; on `paas-cp`: Python, a venv, the code, `/etc/paas/config.json`, the OpenRC service `paas-api`, `psql` and an SSH key for the workers; the backup workers' VMs (in the placement group `paas-backup`, which `vdc.py` cannot ask for) with `pg_dump`, `/etc/paas-backup/config.json` and the OpenRC service `paas-backup` |
 | `smoke.yml` | the API answers on its campus port; prints `PAAS_URL=...` |
 | `vars.yml` | settings: VM name, API port, tuning of the loops |
 | `build.sh` | the one command: the three above in order |
@@ -222,7 +230,7 @@ three levels add up.
 | Situation | What happens / what to do |
 |---|---|
 | A laptop with a container host is pulled | Nothing to do. Apps keep answering from replicas on other hosts (nginx skips dead ones). After about a minute the reconciler moves everything off the host (`paas events` shows each step); an app whose router was there is back on the same URL in about 80 s. |
-| The laptop comes back | The PaaS asked for the lost host's VM to be deleted. If `paas hosts` or the portal still lists it (status `deleting`), delete it again in the portal's Container hosts page or with `DELETE /addon/containers/hosts/<name>`. |
+| The laptop comes back | The PaaS deleted the lost host's VM, but a laptop that only lost its cable still runs that VM, with its old address and old containers (the old database still has its data). The PaaS held that address (an extra address, `paas events` names it) so no new VM gets it and nothing clashes. Before plugging the laptop in, restart its spokes (a restarted spoke only starts the VMs the hub still lists), then release the address: portal → External access → Extra addresses, or `DELETE /tenant/ips/<address>`. If `paas hosts` still lists the host (status `deleting`), delete it again with `DELETE /addon/containers/hosts/<name>`. |
 | The laptop with `paas-cp` is pulled | Apps keep serving; deploys, autoscaling and failover pause. Wait for the laptop, or rebuild: delete the VM `paas-cp` (`DELETE /tenant/vms/paas-cp`, or in the portal), then `./build.sh`. Nothing is lost: the control plane keeps no state, and the API keeps its campus port number if `PAAS_API_CAMPUS_PORT` is set. |
 | A deploy fails | `paas logs APP`, `paas info APP`; the old replicas kept serving. Fix the image or `--port` / `--health-path`, deploy again. |
 | `paas` says the PaaS does not answer | `ansible-playbook iac/smoke.yml`; on the VM: `doas rc-service paas-api status`, `/var/log/paas/api.log`. |
@@ -233,8 +241,21 @@ three levels add up.
   that fits (about 3 replicas of 256 MB per host), so the replicas of a small app often share a
   host; they spread once a host is full. `paas info` shows which host each replica is on. The
   hosts themselves are kept on different laptops by the cluster's `spread` placement policy.
-- **Database data does not survive a lost host** (no volumes in the container service; no
-  backups yet).
+- **A lost database loses its last minute of writes**: it comes back with its newest dump, and
+  the workers dump once a minute. A database younger than 2 minutes has no dump yet (the
+  workers leave a new database alone that long, so that the control plane can fill one that
+  starts again before an empty dump gets taken). If both workers and the database are lost at
+  once, the database starts empty.
+- **The two workers are on different nodes, not always different laptops** (a laptop can run
+  several spokes). `./cluster.sh hubctl vm placement paas-backup-1` on the hub shows where.
+- **`pg_dump` 17 dumps PostgreSQL up to 17.** A database created with a newer `--version` gets
+  no dumps until `backup_pg_version` in `iac/vars.yml` is raised too.
+- Dumps of a deleted database stay on the workers (its last 30), in
+  `/var/lib/paas-backup/<tenant>/<database>/`.
+- **Each lost host holds one extra address** until someone releases it, and a tenant may hold
+  only `max_ips` of them (2 by default; the provider raises it with
+  `PUT /provider/tenants/<tenant>/quota`). When none is left, failover still works, but the event
+  says the address could not be held.
 - **Public images only** (the container service has no registry login).
 - Apps of one tenant share its network: an app can reach another app's replica ports; the
   database password is what protects a database.
@@ -245,8 +266,9 @@ three levels add up.
 
 | Path | |
 |---|---|
-| `api/controlplane/` | the control plane: `web.py` (HTTP API), `apps.py` (deploy, scale, env, rollout), `databases.py`, `router.py` (nginx config, router container, request counter), `reconciler.py` (failover, drift, hosts), `autoscaler.py`, `state.py` (reads what exists), `containers.py` / `cloud.py` (the two APIs), `sessions.py`, `operations.py` |
+| `api/controlplane/` | the control plane: `web.py` (HTTP API), `apps.py` (deploy, scale, env, rollout), `databases.py`, `backups.py` (restore from the workers), `router.py` (nginx config, router container, request counter), `reconciler.py` (failover, drift, hosts), `autoscaler.py`, `state.py` (reads what exists), `containers.py` / `cloud.py` (the two APIs), `sessions.py`, `operations.py` |
 | `cli/paas.py` | the CLI (`pip install ./cli`) |
+| `backup/paas_backup.py` | the backup worker: dumps every database each minute; answers the control plane's `newest` and `send` over SSH (its key may run nothing else) |
 | `iac/` | `tenant.yaml`, `site.yml`, `smoke.yml`, `build.sh`, `ci-setup.sh`; `vdc.py`, `vdc_api.py` from iac-lab |
 | `metering/` | the two `vdc_meter.py` command metrics and their `metrics.json` entries |
 | `loadtest.sh`, `plot_scaling.py` | the D4 load test and its graph (`plot_scaling.py` needs matplotlib) |

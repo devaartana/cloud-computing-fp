@@ -32,3 +32,8 @@ def openPort(token, target, port, campusPort=None):
 
 def closePort(token, campusPort):
     callCloud("DELETE", f"/tenant/ports/{campusPort}", token, allowNotFound=True)
+
+
+def holdAddress(token, address, note):
+    # an extra address of the tenant's subnet: the hub gives it to no new VM and no DHCP lease
+    return callCloud("POST", "/tenant/ips", token, body={"ip": address, "note": note})

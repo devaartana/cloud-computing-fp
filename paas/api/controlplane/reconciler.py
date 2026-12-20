@@ -97,8 +97,11 @@ def recoverLostHost(session, host, containerList):
     removeContainers(session, lostContainers, log)
 
     try:
-        containers.startHostDelete(session.token, host["name"])
-        recordEvent(session.tenant, "-", f"host {host['name']} taken out of service (its VM is being deleted)")
+        jobId = containers.startHostDelete(session.token, host["name"])
+        if jobId:
+            containers.waitForJob(session.token, jobId, timeoutSeconds=300)
+        recordEvent(session.tenant, "-", f"host {host['name']} taken out of service (its VM is deleted)")
+        holdAddressOf(session, host)
     except PaasError as error:
         recordEvent(session.tenant, "-", f"host {host['name']} could not be taken out of service: {error.message}")
 
@@ -113,6 +116,19 @@ def recoverLostHost(session, host, containerList):
                     restoreApp(session, before, lostNames)
             except PaasError as error:
                 recordEvent(session.tenant, name, f"could not move off {host['name']}: {error.message}")
+
+
+def holdAddressOf(session, host):
+    # If the laptop only lost its cable, the old VM still runs there with this address. Held as an
+    # extra address, no new VM gets it, so the two cannot clash when the laptop is plugged in again.
+    if not host.get("ip"):
+        return
+    try:
+        cloud.holdAddress(session.token, host["ip"], f"lost-{host['name']}"[:32])
+        recordEvent(session.tenant, "-", f"address {host['ip']} of {host['name']} held so no new VM gets it; release it "
+                                         f"(DELETE /tenant/ips/{host['ip']}) once that laptop is back and its spokes restarted")
+    except PaasError as error:
+        recordEvent(session.tenant, "-", f"could not hold address {host['ip']} of {host['name']}: {error.message}")
 
 
 def restoreApp(session, before, lostNames):

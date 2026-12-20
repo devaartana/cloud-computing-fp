@@ -1,0 +1,169 @@
+# saas-app.yml - the application pipeline of the SaaS (saas/): a push to main reaches production
+# without anyone typing a deploy command.
+#
+#   pull request     -> test only: lint and unit tests
+#   push to main     -> 1. test: lint and unit tests; a failure stops the pipeline
+#                       2. build and push ghcr.io/<owner>/saas:<sha> (and saas:migrate-<sha>)
+#                       3. staging: deploy saas-staging, smoke test (health URL and the login page)
+#                       4. production: deploy saas as a rolling update, smoke test
+#                       5. production smoke test failed -> deploy the previous image again (rollback)
+#   by hand          -> Actions > saas-app > Run workflow
+#
+# Repository settings > Secrets and variables > Actions:
+#   secrets    VDC_USER, VDC_PASS                the pipeline's tenant user (as for paas-infra)
+#              SAAS_STAGING_JWT_SECRET           staging; each one: openssl rand -hex 32
+#              SAAS_STAGING_METERING_TOKEN
+#              SAAS_JWT_SECRET                   production; never the same values as staging
+#              SAAS_METERING_TOKEN               (vdc_meter's saas_usage.py uses this one)
+#   variables  PAAS_URL                          http://<lab-pc>:<PaaS port>
+# After the first push to GHCR: GitHub > Packages > saas > Package settings > Change visibility >
+# Public. Container hosts pull without a login; the build job stops with a hint until then.
+# Runner: the self-hosted runner with the label vdc, with Docker, python3 and curl.
+
+name: saas-app
+
+on:
+  pull_request:
+    paths: ["saas/**", ".github/workflows/saas-app.yml"]
+  push:
+    branches: [main]
+    paths: ["saas/**", ".github/workflows/saas-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: saas-app
+  cancel-in-progress: false
+
+jobs:
+  test:
+    # only branches of this repository: a pull request from a fork would run its code on the runner
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, vdc]
+    defaults:
+      run:
+        working-directory: saas
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: saas/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm test
+
+  build:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, vdc]
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.names.outputs.image }}
+      migration: ${{ steps.names.outputs.migration }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image names
+        id: names
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/saas"
+          echo "image=$repository:$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+          echo "migration=$repository:migrate-$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build
+        run: |
+          source="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          docker build --build-arg "DEPLOYMENT_ID=$GITHUB_SHA" --label "$source" -t "${{ steps.names.outputs.image }}" ./saas
+          docker build --target migrate --label "$source" -t "${{ steps.names.outputs.migration }}" ./saas
+      - name: Push
+        run: |
+          docker push "${{ steps.names.outputs.image }}"
+          docker push "${{ steps.names.outputs.migration }}"
+      - name: The container hosts can pull it (no login)
+        run: |
+          if ! docker --config "$(mktemp -d)" manifest inspect "${{ steps.names.outputs.image }}" >/dev/null; then
+            echo "::error::the image is not public: GitHub > Packages > saas > Package settings > Change visibility > Public, then re-run"
+            exit 1
+          fi
+
+  staging:
+    needs: build
+    runs-on: [self-hosted, vdc]
+    env:
+      PAAS_URL: ${{ vars.PAAS_URL }}
+      VDC_USER: ${{ secrets.VDC_USER }}
+      VDC_PASS: ${{ secrets.VDC_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: PaaS CLI
+        run: |
+          python3 -m venv "$RUNNER_TEMP/paas-cli"
+          "$RUNNER_TEMP/paas-cli/bin/pip" install --quiet ./paas/cli
+          echo "$RUNNER_TEMP/paas-cli/bin" >>"$GITHUB_PATH"
+          echo "PAAS_CLI_CONFIG=$RUNNER_TEMP/paas-cli/config.json" >>"$GITHUB_ENV"
+      - name: Deploy saas-staging
+        id: deploy
+        env:
+          JWT_SECRET: ${{ secrets.SAAS_STAGING_JWT_SECRET }}
+          METERING_API_TOKEN: ${{ secrets.SAAS_STAGING_METERING_TOKEN }}
+        run: saas/deploy.sh saas-staging saas-staging-db "${{ needs.build.outputs.image }}" "${{ needs.build.outputs.migration }}"
+      - name: Smoke test staging
+        run: node saas/scripts/smoke.mjs "${{ steps.deploy.outputs.url }}"
+      - name: Result in the job summary
+        if: always()
+        run: echo "staging - ${{ needs.build.outputs.image }} at ${{ steps.deploy.outputs.url }}" >>"$GITHUB_STEP_SUMMARY"
+
+  production:
+    needs: [build, staging]
+    runs-on: [self-hosted, vdc]
+    env:
+      PAAS_URL: ${{ vars.PAAS_URL }}
+      VDC_USER: ${{ secrets.VDC_USER }}
+      VDC_PASS: ${{ secrets.VDC_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: PaaS CLI
+        run: |
+          python3 -m venv "$RUNNER_TEMP/paas-cli"
+          "$RUNNER_TEMP/paas-cli/bin/pip" install --quiet ./paas/cli
+          echo "$RUNNER_TEMP/paas-cli/bin" >>"$GITHUB_PATH"
+          echo "PAAS_CLI_CONFIG=$RUNNER_TEMP/paas-cli/config.json" >>"$GITHUB_ENV"
+      - name: The image production runs now (for a rollback)
+        id: previous
+        run: |
+          image=$( (paas info saas --json 2>/dev/null || echo '{}') | python3 -c 'import json, sys; print(json.load(sys.stdin).get("image") or "")')
+          echo "image=$image" >>"$GITHUB_OUTPUT"
+          echo "production runs: ${image:-nothing yet}"
+      - name: Deploy saas (rolling update)
+        id: deploy
+        env:
+          JWT_SECRET: ${{ secrets.SAAS_JWT_SECRET }}
+          METERING_API_TOKEN: ${{ secrets.SAAS_METERING_TOKEN }}
+        run: saas/deploy.sh saas saas-db "${{ needs.build.outputs.image }}" "${{ needs.build.outputs.migration }}"
+      - name: Smoke test production
+        run: node saas/scripts/smoke.mjs "${{ steps.deploy.outputs.url }}"
+      - name: Rollback - deploy the previous image again
+        if: failure() && steps.previous.outputs.image != '' && steps.previous.outputs.image != needs.build.outputs.image
+        run: |
+          paas deploy saas "${{ steps.previous.outputs.image }}"
+          echo "rolled back to ${{ steps.previous.outputs.image }}" >>"$GITHUB_STEP_SUMMARY"
+      - name: Result in the job summary
+        if: always()
+        run: echo "production - ${{ needs.build.outputs.image }} at ${{ steps.deploy.outputs.url }}" >>"$GITHUB_STEP_SUMMARY"

@@ -1,10 +1,7 @@
 """What exists, read back from the container service. Every PaaS container carries
 PAAS_APP (its project) and PAAS_ROLE (replica, router or database) in its env."""
-import re
-
 from . import containers
 
-namePattern = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
 releaseSettingKeys = ("image", "port", "memoryMb", "cpus", "env", "healthPath", "database")
 
 

@@ -1,16 +1,15 @@
 """Managed PostgreSQL: one postgres container per database project, reachable from the apps of the
 tenant. `attach` gives an app its DATABASE_URL; if the database moves, the reconciler updates it."""
-import re
 import secrets
+import string
 
-from . import state
-from .apps import (checkProjectName, convergeApp, countForNextRelease, createContainer, newContainerName,
-                   removeContainers, requireProject, withReleaseNumber)
+from . import backups, state
+from .apps import (checkProjectName, convergeApp, countForNextRelease, createContainer, madeOf,
+                   newContainerName, removeContainers, requireProject, requireRelease, withReleaseNumber)
 from .config import settings
 from .errors import PaasError
 from .operations import recordEvent
 
-versionPattern = re.compile(r"^[0-9]{1,2}$")
 databaseUser = "app"
 
 
@@ -67,7 +66,7 @@ def createDatabase(session, name, request, log):
         return {"changed": False}
 
     version = str(request.get("version") or "16")
-    if not versionPattern.match(version):
+    if not (1 <= len(version) <= 2 and madeOf(version, string.digits)):
         raise PaasError(422, "version: a PostgreSQL major version such as 16")
 
     if project:
@@ -88,8 +87,12 @@ def databaseInfo(session, name):
         if current and current["database"] == name:
             users.append(other.name)
 
+    dumps = backups.newestDumps(session.tenant, name)
+    newestDump = f"{dumps[0][0]} on {dumps[0][1]['name']}" if dumps else None
+
     return dict(info, name=name, kind="database", image=database["image"], status=database["status"],
-                state=database.get("state"), container=database["name"], containerHost=database.get("host"), attachedApps=users)
+                state=database.get("state"), container=database["name"], containerHost=database.get("host"),
+                attachedApps=users, newestDump=newestDump)
 
 
 def deleteDatabase(session, name, log):
@@ -106,7 +109,7 @@ def attachDatabase(session, appName, databaseName, log):
         raise PaasError(409, f"database {databaseName} is not running")
 
     project = requireProject(session, appName, "app")
-    current = state.currentRelease(project)
+    current = requireRelease(project)
 
     env = dict(current["env"], DATABASE_URL=connectionInfo(database)["url"])
     release = withReleaseNumber(dict(current, env=env, database=databaseName), current)
@@ -124,6 +127,12 @@ def recreateDatabase(session, project, log):
 
     removeContainers(session, project.databases, log)
     project.databases = [created]
-    recordEvent(session.tenant, project.name, f"database started again on {created['host']}; "
-                                              "its data was lost with the old host (no volumes)")
+
+    restoredFrom = backups.restoreNewest(session.tenant, project.name, connectionInfo(created), log)
+    if restoredFrom:
+        recordEvent(session.tenant, project.name, f"database started again on {created['host']} "
+                                                  f"with its newest dump ({restoredFrom})")
+    else:
+        recordEvent(session.tenant, project.name, f"database started again on {created['host']}, "
+                                                  "empty: no dump of it could be restored")
     return created

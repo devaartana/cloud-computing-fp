@@ -16,6 +16,18 @@ api_campus_port: "{{ lookup('env', 'PAAS_API_CAMPUS_PORT') }}"   # empty: the ne
 agent_username: "{{ lookup('env', 'PAAS_AGENT_USER') or lookup('env', 'VDC_USER') }}"
 agent_password: "{{ lookup('env', 'PAAS_AGENT_PASS') or lookup('env', 'VDC_PASS') }}"
 
+# backup workers: small VMs that dump every PaaS database each minute (paas/backup); a lost
+# database starts again with its newest dump
+backup_vms: [paas-backup-1, paas-backup-2]
+backup_flavor: small                # the smallest flavor the alpine image runs on (512 MB)
+backup_group: paas-backup           # the scheduler keeps the VMs of one group on different nodes
+backup_pg_version: 17               # pg_dump must be as new as the newest database's PostgreSQL
+backup_source: "{{ playbook_dir }}/../backup"
+backup_settings:
+  intervalSeconds: 60
+  keepDumps: 30
+  minimumAgeSeconds: 120
+
 ssh_private_key: "{{ playbook_dir }}/.secrets/id_paas"
 # one known_hosts file per VM incarnation: a rebuilt VM has a new host key on the same SSH port
 known_hosts_prefix: "{{ playbook_dir }}/.secrets/known_hosts"

@@ -1,6 +1,7 @@
 # site.yml - the PaaS control plane on the VM that tenant.yaml declares (python vdc.py apply first;
-# build.sh runs both). Declarative: every task reads what exists and changes only what differs,
-# so a second run reports changed=0.
+# build.sh runs both), and two backup workers on VMs of their own (created here, in a placement
+# group, which vdc.py cannot ask for). Declarative: every task reads what exists and changes only
+# what differs, so a second run reports changed=0.
 #   ansible-playbook site.yml
 #   ansible-playbook site.yml --check --diff      what a run would change
 
@@ -12,6 +13,52 @@
   tasks:
     - name: Log in
       ansible.builtin.include_tasks: login.yml
+
+    - name: The backup workers' VMs
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}"
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 404]
+      check_mode: false
+      loop: "{{ backup_vms }}"
+      register: backup_vm_lookup
+
+    - name: A missing backup worker would be created
+      ansible.builtin.debug:
+        msg: "would create the VM {{ item.item }} ({{ backup_flavor }}, placement group {{ backup_group }})"
+      loop: "{{ backup_vm_lookup.results }}"
+      loop_control: {label: "{{ item.item }}"}
+      when: ansible_check_mode and item.status == 404
+      changed_when: true
+
+    - name: Each backup worker has a VM; the placement group keeps them on different nodes
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms"
+        method: POST
+        headers: "{{ vdc_headers }}"
+        body_format: json
+        body:
+          name: "{{ item.item }}"
+          flavor: "{{ backup_flavor }}"
+          image: alpine
+          placement: {group: "{{ backup_group }}"}
+        status_code: [200, 201, 202]
+      loop: "{{ backup_vm_lookup.results }}"
+      loop_control: {label: "{{ item.item }}"}
+      when: not ansible_check_mode and item.status == 404
+      changed_when: true
+
+    - name: The backup workers' VMs are up
+      ansible.builtin.uri:
+        url: "{{ vdc_api }}/tenant/vms/{{ item }}"
+        headers: "{{ vdc_headers }}"
+        status_code: [200, 404]
+      check_mode: false
+      loop: "{{ backup_vms }}"
+      register: backup_vm_info
+      until: backup_vm_info.json.status | default('') == 'active' or (ansible_check_mode and backup_vm_info.status == 404)
+      retries: 60
+      delay: 5
 
     - name: Access details of the tenant (SSH port per VM)
       ansible.builtin.uri: {url: "{{ vdc_api }}/tenant/access", headers: "{{ vdc_headers }}"}
@@ -67,6 +114,34 @@
       when: control_vm in (access.json.guests | map(attribute='name'))
       changed_when: false
 
+    - name: The backup workers join the inventory
+      ansible.builtin.add_host:
+        name: "{{ item.item }}"
+        groups: backup
+        ansible_host: "{{ lookup('env', 'VDC_SSH_HOST') or access.json.jump_host }}"
+        ansible_port: "{{ guest.ssh_port }}"
+        ansible_user: "{{ guest.user }}"
+        ansible_ssh_private_key_file: "{{ ssh_private_key }}"
+        ansible_become_method: community.general.doas
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={{ known_hosts_prefix }}-{{ incarnation }}"
+      vars:
+        guest: "{{ access.json.guests | selectattr('name', 'equalto', item.item) | first }}"
+        incarnation: "{{ item.json.created | regex_replace('[^0-9]', '') }}"
+      loop: "{{ backup_vm_info.results }}"
+      loop_control: {label: "{{ item.item }}"}
+      when: item.status == 200
+      changed_when: false
+
+    - name: The backup workers, as the control plane reaches them
+      ansible.builtin.set_fact:
+        backup_workers: "{{ backup_workers | default([]) + [{'name': item.item, 'address': item.json.ip, 'incarnation': incarnation}] }}"
+      vars:
+        incarnation: "{{ item.json.created | regex_replace('[^0-9]', '') }}"
+      loop: "{{ backup_vm_info.results }}"
+      loop_control: {label: "{{ item.item }}"}
+      when: item.status == 200
+
 - name: The control plane runs on its VM
   hosts: control
   become: true
@@ -78,9 +153,9 @@
         timeout: 300
         sleep: 5
 
-    - name: Python is installed
+    - name: Python, ssh and psql are installed (psql loads a dump into a database that starts again)
       community.general.apk:
-        name: [python3]
+        name: [python3, openssh-client, "postgresql{{ backup_pg_version }}-client"]
         update_cache: true
 
     - name: The service group exists
@@ -109,8 +184,31 @@
         - {path: /opt/paas/controlplane, owner: root, mode: "0755"}
         - {path: /etc/paas, owner: root, mode: "0755"}
         - {path: /var/lib/paas, owner: paas, mode: "0750"}
+        - {path: /var/lib/paas/.ssh, owner: paas, mode: "0700"}
         - {path: /var/lib/paas/metrics, owner: paas, mode: "0750"}
         - {path: /var/log/paas, owner: paas, mode: "0750"}
+
+    - name: The control plane has its own SSH key for the backup workers
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N "" -C paas-control-plane -f /var/lib/paas/.ssh/id_backup
+      args:
+        creates: /var/lib/paas/.ssh/id_backup
+
+    - name: The key belongs to the service user
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: paas
+        group: paas
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /var/lib/paas/.ssh/id_backup, mode: "0600"}
+        - {path: /var/lib/paas/.ssh/id_backup.pub, mode: "0644"}
+      when: not ansible_check_mode
+
+    - name: Its public half, for the workers
+      ansible.builtin.slurp:
+        src: /var/lib/paas/.ssh/id_backup.pub
+      register: backup_public_key
+      failed_when: false
 
     - name: The Python dependencies are listed
       ansible.builtin.copy:
@@ -164,4 +262,91 @@
     - name: Restart the control plane
       ansible.builtin.service:
         name: paas-api
+        state: restarted
+
+- name: The backup workers dump every database to their own disk
+  hosts: backup
+  become: true
+  gather_facts: false
+  vars_files: [vars.yml]
+  tasks:
+    - name: The VM answers SSH (a new VM is still booting when it is created)
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+        sleep: 5
+
+    - name: Python and pg_dump are installed
+      community.general.apk:
+        name: [python3, "postgresql{{ backup_pg_version }}-client"]
+        update_cache: true
+
+    - name: The service group exists
+      ansible.builtin.group:
+        name: backup
+        system: true
+
+    - name: The service user exists (a shell, but no password, for the control plane's SSH key)
+      ansible.builtin.user:
+        name: backup
+        group: backup
+        system: true
+        shell: /bin/sh
+        password: "*"
+        home: /var/lib/paas-backup
+        create_home: false
+
+    - name: Its folders exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: backup
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /var/lib/paas-backup, owner: backup, mode: "0750"}
+        - {path: /var/lib/paas-backup/.ssh, owner: backup, mode: "0700"}
+        - {path: /etc/paas-backup, owner: root, mode: "0750"}
+        - {path: /var/log/paas-backup, owner: backup, mode: "0750"}
+
+    - name: The worker program is in place
+      ansible.builtin.copy:
+        src: "{{ backup_source }}/paas_backup.py"
+        dest: /usr/local/bin/paas-backup
+        mode: "0755"
+      notify: Restart the backup worker
+
+    - name: Its settings are in place (the agent password too, so only root and backup read them)
+      ansible.builtin.template:
+        src: templates/paas-backup.json.j2
+        dest: /etc/paas-backup/config.json
+        owner: root
+        group: backup
+        mode: "0640"
+      notify: Restart the backup worker
+
+    - name: The control plane's key may ask for dumps, and do nothing else
+      ansible.builtin.copy:
+        content: "restrict,command=\"/usr/local/bin/paas-backup serve\" {{ hostvars[control_vm].backup_public_key.content | default('') | b64decode }}"
+        dest: /var/lib/paas-backup/.ssh/authorized_keys
+        owner: backup
+        group: backup
+        mode: "0600"
+
+    - name: The OpenRC service is defined
+      ansible.builtin.template:
+        src: templates/paas-backup.initd.j2
+        dest: /etc/init.d/paas-backup
+        mode: "0755"
+      notify: Restart the backup worker
+
+    - name: The worker runs, now and after a reboot
+      ansible.builtin.service:
+        name: paas-backup
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Restart the backup worker
+      ansible.builtin.service:
+        name: paas-backup
         state: restarted

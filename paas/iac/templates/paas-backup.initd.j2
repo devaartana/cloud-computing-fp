@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# A backup worker of the PaaS: dumps every PaaS database each minute. Installed by site.yml.
+
+name="paas-backup"
+description="PaaS backup worker"
+supervisor="supervise-daemon"
+command="/usr/bin/python3"
+command_args="/usr/local/bin/paas-backup run"
+command_user="backup:backup"
+directory="/var/lib/paas-backup"
+output_log="/var/log/paas-backup/worker.log"
+error_log="/var/log/paas-backup/worker.log"
+respawn_delay=3
+respawn_max=0
+
+depend()
+{
+    need net
+}

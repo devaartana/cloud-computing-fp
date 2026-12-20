@@ -314,6 +314,7 @@ def commandDbInfo(client, arguments):
     print(f"user      {info.get('user', '-')}   database {info.get('database', '-')}")
     print(f"url       {info.get('url', '-')}")
     print(f"apps      {', '.join(info['attachedApps']) or '-'}")
+    print(f"backup    {info.get('newestDump') or '- (no dump yet)'}")
 
 
 def commandDbDelete(client, arguments):
